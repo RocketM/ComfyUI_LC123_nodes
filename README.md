@@ -28,3 +28,5 @@ Install only one LC123 copy. Restart ComfyUI and refresh the browser after insta
 ## Upstream node documentation
 
 For node usage, images, and examples, see the [upstream README](https://github.com/lonecatone23/ComfyUI_LC123_nodes#readme). Original nodes and assets are by [lonecatone23](https://github.com/lonecatone23); this fork retains the original [license](LICENSE).
+
+See [upstream license and credits](https://github.com/lonecatone23/ComfyUI_LC123_nodes/blob/fea147ffc59a020a8f7eea3d3b1f419069602079/README.md#license) for third-party code and method attributions.
