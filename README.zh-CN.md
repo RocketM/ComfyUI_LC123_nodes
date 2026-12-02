@@ -15,6 +15,8 @@
 
 早期 feature 版本保存的 LC LoRA Loader 若包含 `lc_lora_groups`，打开工作流时会迁移到 LC Group LoRA Loader；普通原版工作流不变。
 
+同时启用工作流和 Civitai 元数据时，LC Save Image 会把超大的图数据写在 PNG 像素数据之后，方便 Civitai 生成缩略图。将原始 PNG 拖入 ComfyUI 即可恢复完整画布。
+
 ## 安装
 
 在 `ComfyUI/custom_nodes` 内执行：
