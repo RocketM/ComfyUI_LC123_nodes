@@ -121,6 +121,7 @@ _load("lc_text_overlay")
 _load("lc_watermark")
 _load("lc_prompt_to_conditioning")
 _load("lc_weighted_prompt")
+_load("lc_add_weights")
 _load("lc_split_sigma_scheduler")
 _load("lc_basic_scheduler")
 _load("lc_split_sigmas_advanced")
@@ -129,9 +130,11 @@ _load("lc_optimizer")
 _load("lc_system_check")
 _load("lc_pack_usage")
 _load("lc_optimizer_node")
+_load("lc_optimizer_dual")  # LC Dual Model Optimizer
 _load("lc_link_card")
 _load("lc_vram_cache_clear")
 _load("lc_stop")
+_load("lc_batch_gate")
 _load("lc_advanced_folder")
 _load("lc_easy_folder")
 _load("lc_save_image")
@@ -168,6 +171,11 @@ _load("lc_denoise")  # LC Denoise
 _load("lc_relight")  # LC Relight
 _load("lc_light")  # LC Light
 _load("lc_natural_look")  # LC Natural Look
+
+try:  # LC Settings ⚙️ > Housekeeping > Delete nuisance folders (a route, no nodes)
+    from . import lc_housekeeping  # noqa: F401
+except Exception as _hk_e:
+    print(f"[LC123] Housekeeping not loaded: {_hk_e}")
 
 try:  # the Lonecat banner (first LC pack to load) or this pack's one line under it
     from .lc_banner import pack_version as _pv, show as _banner

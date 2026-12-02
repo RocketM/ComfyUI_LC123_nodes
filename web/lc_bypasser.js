@@ -601,7 +601,7 @@ app.registerExtension({
         this.properties = this.properties || {};
         this.addInput("hub", "*");
         this.addOutput("OPT_CONNECTION", "*");
-        lcApplyLaunchColor(this, "#28281E");
+        lcApplyLaunchColor(this, "#AF6419");
         this.size = [270, 48];
         this._lcTimer = null;
         this._lcKind = null; // "node" | "group"
@@ -926,6 +926,7 @@ app.registerExtension({
         if (!graph?._nodes) continue;
         for (const n of graph._nodes) {
           if (isNodeHub(n.type)) {
+            if (n.mode === 2 || n.mode === 4) continue; // bypassed / muted itself (e.g. its group is off): hands off
             try {
               n.refreshSlotNames?.();
               n.applyModes?.();

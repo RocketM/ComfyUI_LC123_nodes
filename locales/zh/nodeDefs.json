@@ -128,10 +128,13 @@
         "tooltip": "将尺寸对齐到该模型所需的值（其步长和尺寸），并在拖动到其百万像素上限时停止。Custom：步长 8，几乎无上限。"
       },
       "aspect": {
-        "tooltip": "拖动时将画框锁定为此形状。free：任意形状。"
+        "tooltip": "拖动时将画框锁定为此形状。free：任意形状。image：使用 image 接口中图片的形状，按此百万像素大小；没有接图片时，用你画的画框。"
       },
       "megapixels": {
         "tooltip": "当前形状下的尺寸。修改它会调整框的大小；拖动会更新它。永远不会超过模型的上限。"
+      },
+      "image": {
+        "tooltip": "aspect 设为 image 时，尺寸采用这张图片的形状。"
       }
     },
     "outputs": {
@@ -1121,7 +1124,7 @@
         "tooltip": "可选。要保存的当前生成结果。即使此输入断开或为空，节点也会保留并显示已保存的图像。"
       },
       "seed": {
-        "tooltip": "用于 hold until seed change：接入与采样器相同的 seed。新 seed 会替换已保持的图像。"
+        "tooltip": "接入与采样器相同的 seed：节点上会显示所保持图像的 seed。在 hold until seed change 模式下，新 seed 会替换已保持的图像。"
       }
     }
   },
@@ -2877,7 +2880,7 @@
     "description": "带启用开关的队列断点。启用时会停下，直到你从队列/播放控件继续。Bypass/off 时数据直接通过，不会停。",
     "inputs": {
       "enable": {
-        "tooltip": "ON：在此停止（mxStop 行为）。OFF：直接通过，不停止。"
+        "tooltip": "ON：在此停止。OFF：直接通过，不停止。"
       }
     }
   },
@@ -2990,7 +2993,7 @@
         "tooltip": "Checkpoint 名称。Model 1 和 Model 2 在同一字段，用逗号分隔。"
       },
       "civitai_air": {
-        "tooltip": "CivitAI AIR 或模型 URL。可填多个，用逗号分隔（例如模型页和你的工作流页）。不做哈希查找。填写后可链接到你在 CivitAI 上的工作流/模型。代价：CivitAI 会把图像标记为“站内生成”。留空则图像显示为外部生成器（模型和 LoRA 仍通过哈希匹配）。"
+        "tooltip": "CivitAI AIR 或模型 URL。可填多个，用逗号分隔（例如模型页和你的工作流页）。填写后可链接到你在 CivitAI 上的工作流/模型。图片和视频仍显示为外部生成器。图片里的模型和 LoRA 不填也会通过哈希匹配。"
       },
       "width": {
         "tooltip": "0 = LC Save Image 实际保存的图像宽度（无论是否放大）。填其他数字则写入该数字。"
@@ -3529,7 +3532,7 @@
         "tooltip": "可选。带有自身设置（如 eta）的 ClownSampler（或任何 SAMPLER）。会取代 sampler_name。"
       },
       "positive_half": {
-        "tooltip": "可选，用于半尺寸步骤的 positive。Speed Boost 对 MOSS Image 无效。"
+        "tooltip": "可选，用于半尺寸步骤的 positive。"
       }
     }
   },
@@ -3922,6 +3925,170 @@
       },
       "skip_blank_lines": {
         "tooltip": "开：跳过空行和 // 行。关：每一行都是提示词，和 CR Prompt List 一样。"
+      }
+    }
+  },
+  "LCAddWeights": {
+    "display_name": "LC Add Weights ⚖️",
+    "description": "把权重重新加到被其他节点（LC Vision Smart Prompt Batch）改写过的提示词上。接上 clip + model 后，会像 LC Weighted Prompt 一样在每个变体上应用权重。",
+    "inputs": {
+      "prompt": {
+        "tooltip": "要加权的提示词，例如 LC Vision Smart Prompt Batch 的 prompt 输出（每个变体都会加上权重）。"
+      },
+      "weights": {
+        "tooltip": "LC Weighted Prompt 的 weights 输出，或像 (parka:1.3), (fur hood:1.2) 这样的文本。"
+      },
+      "clip": {
+        "tooltip": "接上 clip + model，权重就在这里应用到每个变体的最终文本上（Krea 2 和 MOSS 在模型内部）。"
+      },
+      "model": {
+        "tooltip": "承载权重的模型（Krea 2、MOSS）。采样时用 model 输出。"
+      },
+      "strength": {
+        "tooltip": "缩放所有权重，和 LC Weighted Prompt 的 strength 一样。"
+      }
+    },
+    "outputs": {
+      "0": {
+        "tooltip": "带有权重的模型（Krea 2、MOSS）。用这个采样。"
+      },
+      "1": {
+        "tooltip": "干净的提示词，给编码器用。没接 clip + model 时，会写入 (词组:权重)。"
+      },
+      "2": {
+        "tooltip": "写入了 (词组:权重) 的提示词，用于元数据或 CLIP 编码器。"
+      }
+    }
+  },
+  "LCBatchGate": {
+    "description": "放在一批的低成本第一遍之前。预览运行只放行前 `preview` 个项目，让 LC Preview Gate 能快速显示它们。之后在 LC Preview Gate 上按 ▶，就会全部运行，去掉你丢弃的那些。",
+    "inputs": {
+      "items": {
+        "tooltip": "列表（Smart Prompt Batch 的提示词、数据集行）或图片批次，放在低成本第一遍之前。"
+      },
+      "preview": {
+        "tooltip": "预览运行放行多少个项目。在 LC Preview Gate 上按 ▶ 后，全部都会运行（去掉你丢弃的）。"
+      },
+      "phase": {
+        "tooltip": "由 LC Preview Gate 的 ▶ 设置。不用动。"
+      },
+      "drop": {
+        "tooltip": "由 LC Preview Gate 的 ▶ 设置。不用动。"
+      }
+    }
+  },
+  "LCPreviewGate": {
+    "description": "显示低成本第一遍的结果并在这里停下，和 LC Stop 一样。点击图片可以丢弃它，然后 ▶ Continue（或 Run）用相同的 seed 跑完其余部分。上面有 LC Batch Gate 时，预览只渲染它的前几个项目，丢弃的项目永远不会进入耗时的阶段。",
+    "inputs": {
+      "images": {
+        "tooltip": "低成本第一遍的图片。"
+      },
+      "enable": {
+        "tooltip": "开：显示图片并停下。关：直接通过，不停下。"
+      },
+      "phase": {
+        "tooltip": "由 ▶ 设置。不用动。"
+      },
+      "drop": {
+        "tooltip": "由 ▶ 设置。不用动。"
+      },
+      "also": {
+        "tooltip": "其他也要等 ▶ 的东西，原样传过去：比如数据集的标注文本，这样预览运行时不会写出任何标注文件。"
+      },
+      "also_2": {
+        "tooltip": "和 also 一样再多一个：每张图的保存元数据。"
+      },
+      "also_3": {
+        "tooltip": "再多一个，和 also 一样。"
+      },
+      "note": {
+        "tooltip": "每张图一条短备注，写在它的缩略图上：LC Face Match 的分数或 LC Vision Reviewer 的备注。带 ❌ 的备注会在角落放一个红色 ✕：很可能要丢。你不点击就不会丢。"
+      },
+      "note_2": {
+        "tooltip": "每张图的第二条备注，和 note 一样。"
+      }
+    }
+  },
+  "LCOptimizerDual": {
+    "description": "加载同一家族的一个或两个模型，每个模型有自己的文本编码器，另外加载共用的 VAE、音频 VAE 和 latent upscaler。文件选择器、下载和加速与 LC Model Optimizer 相同。\nMiniMax H3 (FL2VA + Ref2VA)：模型 1 = FL2VA，模型 2 = Ref2VA。\nWan 2.2：模型 1 = high noise，模型 2 = low noise。节点会检查两者是否为匹配的一对且位置正确，不匹配时显示 ⚠️（仍会运行）。\n其他任意家族：加载该家族的两个模型，用于合并或 A/B 测试。\n点击家族即可为两个槽位填入推荐文件。之后可以随意更改任一槽位。\n每个模型旁的开关可将其关闭：不会加载，它的 model 和 clip 输出为 None。\n缺少文件？选择带 ⬇ 的条目，首次运行时会自动下载。其他任何内容都不会自行下载。",
+    "inputs": {
+      "base_model": {
+        "tooltip": "模型家族。决定两个模型的推荐文件和检查项。"
+      },
+      "goal": {
+        "tooltip": "Quality = 最接近 bf16。Optimal = 快且几乎一致。Fast = 在效果仍然正确的前提下最快。"
+      },
+      "model_1_on": {
+        "tooltip": "开：加载此模型。关：跳过它，其 model 和 clip 输出为 None。"
+      },
+      "model_2_on": {
+        "tooltip": "开：加载此模型。关：跳过它，其 model 和 clip 输出为 None。"
+      },
+      "speed_ups": {
+        "tooltip": "Auto = 来自 System & Model Optimization Report。Manual = 在下方逐项选择。"
+      },
+      "attention": {
+        "tooltip": "Attention 后端。auto = 通过报告测试的最快一个。"
+      },
+      "fp16_accumulation": {
+        "tooltip": "更快的 fp16 运算，质量略有损失。auto = 仅 Fast goal 时启用。"
+      },
+      "step_cache": {
+        "tooltip": "EasyCache：跳过变化很小的步骤。auto = Fast 目标，20 步以上。"
+      },
+      "torch_compile": {
+        "tooltip": "编译模型:第一次运行较慢,之后更快。需要 Triton。"
+      },
+      "qwen21_cache": {
+        "tooltip": "仅限 Qwen-Image 2.1(Qwen Image 2.1 Cache):KV cache 放在哪里以及如何存储。auto = 无损,在 Fast 目标或 16 GB 以下的显卡上使用 int8。int8 将 cache 减半,精度接近 bf16;int4 压到四分之一,但每步误差约翻倍。RAM 对速度影响很小。off = 最慢。"
+      },
+      "spectrum": {
+        "tooltip": "MiniMax H3、MOSS Image 和 Krea 2：Spectrum 会预测部分步骤而不实际运行。auto = 与 LC Model Optimizer 对该家族的选择相同。on = 试用。off = 不使用（speed_ups 设为 Auto 时同样有效）。开启时会取代步骤缓存。"
+      },
+      "veda": {
+        "tooltip": "仅限 MiniMax H3：用于低分辨率的 Veda sparse attention（Veda-on-ComfyUI 及其位于 models/veda 的 predictor，需另行安装）。auto = 低于 0.9 MP 时运行（8 GB 显卡上约 1.4 倍，画面相同），高于此值用完整 attention，因为我们的测试中脸会漂移。on = 所有分辨率。off = 不使用（speed_ups 设为 Auto 时同样有效）。"
+      },
+      "clip_type": {
+        "tooltip": "仅限 Custom:文本编码器的加载方式(CLIPLoader 的 type)。auto = 当编码器的结构与某个已知基础模型匹配时据此判断。对其他基础模型以及 checkpoint 自带的编码器无效。"
+      },
+      "free_after_pass": {
+        "name": "free_after_pass",
+        "tooltip": "用于内存（RAM）较小的电脑（32 GB 跑 Wan 2.2 + 声音）。模型 2 在它的阶段开始前留在硬盘上，模型 1 开始时文本编码器离开内存，模型 2 开始时模型 1 离开，每个模型在自己的阶段后离开，LC Foley 生成声音后也会释放 MMAudio。8 GB 笔记本上跑 Wan + Foley：内存从约 47 GB 降到约 25 GB，速度相同。内存充足的电脑请保持关闭（每次运行都会重新载入两个模型，在 5090 上慢约 6%）。每个模型每次运行只能采样一次。"
+      }
+    }
+  },
+  "LCModelOptimizerPassthrough": {
+    "description": "为你自己加载的模型（任何加载器、wildcard 模型切换器等）提供 Optimizer 的加速。把 base model 设为该模型所属的家族：它的每个 finetune 都会得到同样的加速。\n这里不加载任何文件，所以没有 ★ 推荐、下载或文件检查。运行 System & Model Optimization Report，让加速适合这台机器。\ntorch_compile 开启时，每次换模型都会重新编译。",
+    "inputs": {
+      "model": {
+        "tooltip": "来自你自己加载器的模型。"
+      },
+      "base_model": {
+        "tooltip": "该模型所属的家族。决定对它有效的加速。"
+      },
+      "goal": {
+        "tooltip": "Quality = 最接近 bf16。Optimal = 快且几乎一致。Fast = 在效果仍然正确的前提下最快。"
+      },
+      "speed_ups": {
+        "tooltip": "Auto = 来自 System & Model Optimization Report。Manual = 在下方逐项选择。"
+      },
+      "attention": {
+        "tooltip": "Attention 后端。auto = 通过报告测试的最快一个。"
+      },
+      "fp16_accumulation": {
+        "tooltip": "更快的 fp16 运算，质量略有损失。auto = 仅 Fast goal 时启用。"
+      },
+      "step_cache": {
+        "tooltip": "EasyCache：跳过变化很小的步骤。auto = Fast 目标，20 步以上。"
+      },
+      "torch_compile": {
+        "tooltip": "编译模型:第一次运行较慢,之后更快。需要 Triton。"
+      },
+      "qwen21_cache": {
+        "tooltip": "仅限 Qwen-Image 2.1(Qwen Image 2.1 Cache):KV cache 放在哪里以及如何存储。auto = 无损,在 Fast 目标或 16 GB 以下的显卡上使用 int8。int8 将 cache 减半,精度接近 bf16;int4 压到四分之一,但每步误差约翻倍。RAM 对速度影响很小。off = 最慢。"
+      },
+      "spectrum": {
+        "tooltip": "MOSS Image 和 Krea 2：Spectrum 会预测部分步骤而不实际运行，在我们的测试中没有可见变化（MOSS 约 1.7 倍，Krea 2 Turbo 约 1.35 倍，Raw 约 1.6 倍）。内置，无需安装。auto = Optimal 和 Fast 目标；前 20% 的步骤始终会运行（构图在此阶段形成），低于 8 步时不启用。off = 不使用（speed_ups 设为 Auto 时同样有效）。开启时会取代步骤缓存。"
       }
     }
   }

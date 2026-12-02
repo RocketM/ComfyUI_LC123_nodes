@@ -128,10 +128,13 @@
         "tooltip": "サイズをこのモデルが求める値(ステップとサイズ)に合わせ、メガピクセルの上限でドラッグを止めます。Custom:8刻みで、実質的な上限なし。"
       },
       "aspect": {
-        "tooltip": "ドラッグ中、フレームをこの形に固定します。free: 任意の形。"
+        "tooltip": "ドラッグ中、フレームをこの形に固定します。free: 任意の形。image: image ソケットの画像の形を、このメガピクセルのサイズで使います。何もつながっていないときは、描いたフレームを使います。"
       },
       "megapixels": {
         "tooltip": "現在の形でのサイズです。変更するとフレームがリサイズされ、ドラッグすると更新されます。モデルの上限を超えることはありません。"
+      },
+      "image": {
+        "tooltip": "aspect が image のとき、サイズはこの画像の形になります。"
       }
     },
     "outputs": {
@@ -1121,7 +1124,7 @@
         "tooltip": "任意。保存する現在の生成結果。この入力が接続されていない、または空の場合でも、ノードは保持している画像を保持・表示し続けます。"
       },
       "seed": {
-        "tooltip": "hold until seed change 用：サンプラーが使っているのと同じ seed を接続してください。新しい seed で保持中の画像が置き換わります。"
+        "tooltip": "サンプラーと同じ seed を接続すると、保持中の画像の seed がノードに表示されます。hold until seed change では、新しい seed で保持中の画像が置き換わります。"
       }
     }
   },
@@ -2877,7 +2880,7 @@
     "description": "有効/無効スイッチ付きのキューのブレークポイント。有効にすると、キュー/再生コントロールから続行するまで止まります。バイパス/オフの場合は止まらずデータを通します。",
     "inputs": {
       "enable": {
-        "tooltip": "ON: ここで停止（mxStop の動作）。OFF: 停止せずに通過。"
+        "tooltip": "ON: ここで停止。OFF: 停止せずに通過。"
       }
     }
   },
@@ -2990,7 +2993,7 @@
         "tooltip": "チェックポイント名。Model 1 と Model 2 を1つのフィールドにカンマ区切りで入力します。"
       },
       "civitai_air": {
-        "tooltip": "CivitAI の AIR またはモデルURL。カンマ区切りで複数指定できます（例：モデルとワークフローのページ）。ハッシュ照合は行いません。CivitAI 上のワークフロー/モデルにリンクするには入力してください。トレードオフ：入力すると CivitAI が画像に \"made on-site\" とラベルを付けます。空にすると、画像は外部ジェネレーターのものとして扱われます（モデルと LoRA は引き続きハッシュで照合されます）。"
+        "tooltip": "CivitAI の AIR またはモデルURL。カンマ区切りで複数指定できます（例：モデルとワークフローのページ）。入力すると CivitAI 上のワークフロー/モデルにリンクします。画像も動画も外部ジェネレーターとして扱われます。画像のモデルと LoRA は入力しなくてもハッシュで照合されます。"
       },
       "width": {
         "tooltip": "0 = LC Save Image が実際に保存する画像の幅(アップスケールの有無を問わず)。それ以外の数値を指定すると、その値が代わりに書き込まれます。"
@@ -3529,7 +3532,7 @@
         "tooltip": "任意。eta など独自の設定を持つ ClownSampler（または任意の SAMPLER）。sampler_name の代わりになります。"
       },
       "positive_half": {
-        "tooltip": "半分のサイズのステップ用の任意の positive。Speed Boost は MOSS Image では動作しません。"
+        "tooltip": "半分のサイズのステップ用の任意の positive。"
       }
     }
   },
@@ -3922,6 +3925,170 @@
       },
       "skip_blank_lines": {
         "tooltip": "オン：空行と // の行を除きます。オフ：すべての行がプロンプトになります（CR Prompt List と同じ）。"
+      }
+    }
+  },
+  "LCAddWeights": {
+    "display_name": "LC Add Weights ⚖️",
+    "description": "別のノード(LC Vision Smart Prompt Batch)が書き換えたプロンプトにウェイトを戻します。clip + model をつなぐと、LC Weighted Prompt と同じように各バリエーションにウェイトを適用します。",
+    "inputs": {
+      "prompt": {
+        "tooltip": "ウェイトを付けるプロンプト。例: LC Vision Smart Prompt Batch の prompt 出力(すべてのバリエーションにウェイトが付きます)。"
+      },
+      "weights": {
+        "tooltip": "LC Weighted Prompt の weights 出力、または (parka:1.3), (fur hood:1.2) のようなテキスト。"
+      },
+      "clip": {
+        "tooltip": "clip + model をつなぐと、各バリエーションの最終テキストにここでウェイトを適用します(Krea 2 と MOSS はモデル内部で)。"
+      },
+      "model": {
+        "tooltip": "ウェイトを持たせるモデル(Krea 2、MOSS)。サンプリングには model 出力を使います。"
+      },
+      "strength": {
+        "tooltip": "すべてのウェイトを拡大縮小します。LC Weighted Prompt の strength と同じです。"
+      }
+    },
+    "outputs": {
+      "0": {
+        "tooltip": "ウェイトの入ったモデル(Krea 2、MOSS)。これでサンプリングします。"
+      },
+      "1": {
+        "tooltip": "エンコーダー用のきれいなプロンプト。clip + model をつながない場合は (フレーズ:ウェイト) が書き込まれます。"
+      },
+      "2": {
+        "tooltip": "(フレーズ:ウェイト) を書き込んだプロンプト。メタデータや CLIP エンコーダー用。"
+      }
+    }
+  },
+  "LCBatchGate": {
+    "description": "バッチの軽い1回目の前に置きます。プレビュー実行では最初の `preview` 個だけを通すので、LC Preview Gate がすばやく表示できます。そのあと LC Preview Gate の ▶ で、外したもの以外をすべて実行します。",
+    "inputs": {
+      "items": {
+        "tooltip": "リスト（Smart Prompt Batch のプロンプト、データセットの行）または画像バッチ。軽い1回目の前に置きます。"
+      },
+      "preview": {
+        "tooltip": "プレビュー実行で通す数。LC Preview Gate の ▶ のあとは、外したもの以外すべてが通ります。"
+      },
+      "phase": {
+        "tooltip": "LC Preview Gate の ▶ が設定します。触らないでください。"
+      },
+      "drop": {
+        "tooltip": "LC Preview Gate の ▶ が設定します。触らないでください。"
+      }
+    }
+  },
+  "LCPreviewGate": {
+    "description": "軽い1回目の結果を表示して、LC Stop と同じようにそこで止めます。画像をクリックすると外せます。▶ Continue（または Run）で、同じ seed のまま残りを実行します。上に LC Batch Gate があれば、プレビューは最初の数個だけをレンダリングし、外したものは時間のかかる工程に進みません。",
+    "inputs": {
+      "images": {
+        "tooltip": "軽い1回目の画像。"
+      },
+      "enable": {
+        "tooltip": "オン：画像を表示して止める。オフ：止めずにそのまま通す。"
+      },
+      "phase": {
+        "tooltip": "▶ が設定します。触らないでください。"
+      },
+      "drop": {
+        "tooltip": "▶ が設定します。触らないでください。"
+      },
+      "also": {
+        "tooltip": "▶ を待つ必要があるほかのもの。そのまま通します：データセットのキャプション文など。これでプレビュー実行ではキャプションファイルが書かれません。"
+      },
+      "also_2": {
+        "tooltip": "also と同じものをもう1つ：各画像の保存メタデータ。"
+      },
+      "also_3": {
+        "tooltip": "もう1つ、also と同じ。"
+      },
+      "note": {
+        "tooltip": "画像ごとの短いメモで、サムネイルに書かれます：LC Face Match のスコアや LC Vision Reviewer のメモ。❌ を含むメモは角に赤い ✕ を付けます：外す候補。クリックするまで何も外れません。"
+      },
+      "note_2": {
+        "tooltip": "画像ごとの2つ目のメモ、note と同じ。"
+      }
+    }
+  },
+  "LCOptimizerDual": {
+    "description": "同じファミリーのモデルを1つまたは2つ読み込みます。それぞれに専用のテキストエンコーダーがあり、VAE、オーディオ VAE、latent upscaler は共通です。ファイルピッカー、ダウンロード、高速化は LC Model Optimizer と同じです。\nMiniMax H3 (FL2VA + Ref2VA)：モデル1 = FL2VA、モデル2 = Ref2VA。\nWan 2.2：モデル1 = high noise、モデル2 = low noise。正しい組み合わせか、スロットが正しいかを確認し、違う場合は ⚠️ を表示します（実行は続きます）。\nその他のファミリー：そのファミリーのモデルを2つ。マージや A/B テストに。\nファミリーをクリックすると両方のスロットに推奨ファイルが入ります。その後はどちらのスロットも自由に変更できます。\n各モデルの横のスイッチでオフにできます：読み込まれず、その model と clip の出力は None になります。\nファイルがない場合は ⬇ の項目を選ぶと、最初の実行時にダウンロードされます。それ以外が勝手にダウンロードされることはありません。",
+    "inputs": {
+      "base_model": {
+        "tooltip": "モデルファミリー。両方のモデルの推奨ファイルとチェック内容を決めます。"
+      },
+      "goal": {
+        "tooltip": "Quality = bf16 に最も近い。Optimal = 高速でほぼ同一。Fast = 見た目が問題ない範囲で最速。"
+      },
+      "model_1_on": {
+        "tooltip": "オン：このモデルを読み込みます。オフ：スキップし、その model と clip の出力は None になります。"
+      },
+      "model_2_on": {
+        "tooltip": "オン：このモデルを読み込みます。オフ：スキップし、その model と clip の出力は None になります。"
+      },
+      "speed_ups": {
+        "tooltip": "Auto = System & Model Optimization Report に従います。Manual = 下の各項目を個別に選択します。"
+      },
+      "attention": {
+        "tooltip": "アテンションのバックエンド。auto = レポートのテストに合格した中で最速のもの。"
+      },
+      "fp16_accumulation": {
+        "tooltip": "品質をわずかに犠牲にした、より高速な fp16 演算。auto = Fast ゴールのときのみ。"
+      },
+      "step_cache": {
+        "tooltip": "EasyCache: ほとんど変化しないステップをスキップします。auto = Fast ゴール、20ステップ以上。"
+      },
+      "torch_compile": {
+        "tooltip": "モデルをコンパイルします。初回は遅く、以降は速くなります。Triton が必要です。"
+      },
+      "qwen21_cache": {
+        "tooltip": "Qwen-Image 2.1 専用 (Qwen Image 2.1 Cache): KV キャッシュの置き場所と保存方法です。auto = 無劣化。Fast goal または 16 GB 未満のカードでは int8。int8 はキャッシュを半分にし、精度は bf16 並み。int4 は4分の1になりますが、ステップごとの誤差がほぼ倍になります。RAM に置いても速度への影響は小さいです。off = 最も遅くなります。"
+      },
+      "spectrum": {
+        "tooltip": "MiniMax H3、MOSS Image、Krea 2：Spectrum は一部のステップを実行せずに予測します。auto = このファミリーに対する LC Model Optimizer と同じ選択。on = 試す。off = 使わない（speed_ups が Auto でも有効）。オンのときはステップキャッシュの代わりになります。"
+      },
+      "veda": {
+        "tooltip": "MiniMax H3 専用: 低解像度向けの Veda スパースアテンション (Veda-on-ComfyUI と models/veda 内の predictor。別途インストール)。auto = 0.9 MP 未満で動作 (8 GB カードで約1.4倍、見た目は同じ)、それ以上ではフルアテンション (テストで顔がずれたため)。on = すべての解像度で動作。off = 使用しない (speed_ups が Auto でも有効)。"
+      },
+      "clip_type": {
+        "tooltip": "Custom のみ: テキストエンコーダーの読み込み方です (CLIPLoader の type)。auto = エンコーダーの形状が既知のベースモデルの1つと一致する場合に、そこから判定します。他のベースモデルやチェックポイント内蔵のエンコーダーでは無視されます。"
+      },
+      "free_after_pass": {
+        "name": "free_after_pass",
+        "tooltip": "RAM が少ないマシン向け（32 GB で Wan 2.2 + 音）。モデル 2 は自分のパスまでディスクで待ち、モデル 1 の開始時にテキストエンコーダーが RAM から外れ、モデル 2 の開始時にモデル 1 が外れ、各モデルは自分のパスの後に外れます。LC Foley も音を作った後に MMAudio を手放します。8 GB ノートで Wan + Foley：RAM 約 47 GB が約 25 GB に、速度は同じ。RAM に余裕があるマシンではオフのままに（毎回両モデルを読み直すので、5090 では約 6% 遅くなります）。各モデルは1回の実行で1度だけサンプリングしてください。"
+      }
+    }
+  },
+  "LCModelOptimizerPassthrough": {
+    "description": "自分で読み込んだモデル（どのローダーでも、wildcard のモデル切り替えなど）に Optimizer の高速化を適用します。base model をそのモデルのファミリーに設定してください。どの finetune にも同じ高速化がかかります。\nここではファイルを読み込まないため、★ おすすめ、ダウンロード、ファイルチェックはありません。System & Model Optimization Report を実行すると、このマシンに合った高速化になります。\ntorch_compile をオンにすると、モデルが変わるたびに再コンパイルされます。",
+    "inputs": {
+      "model": {
+        "tooltip": "自分のローダーから来たモデル。"
+      },
+      "base_model": {
+        "tooltip": "モデルが属するファミリー。そのモデルで効く高速化を選びます。"
+      },
+      "goal": {
+        "tooltip": "Quality = bf16 に最も近い。Optimal = 高速でほぼ同一。Fast = 見た目が問題ない範囲で最速。"
+      },
+      "speed_ups": {
+        "tooltip": "Auto = System & Model Optimization Report に従います。Manual = 下の各項目を個別に選択します。"
+      },
+      "attention": {
+        "tooltip": "アテンションのバックエンド。auto = レポートのテストに合格した中で最速のもの。"
+      },
+      "fp16_accumulation": {
+        "tooltip": "品質をわずかに犠牲にした、より高速な fp16 演算。auto = Fast ゴールのときのみ。"
+      },
+      "step_cache": {
+        "tooltip": "EasyCache: ほとんど変化しないステップをスキップします。auto = Fast ゴール、20ステップ以上。"
+      },
+      "torch_compile": {
+        "tooltip": "モデルをコンパイルします。初回は遅く、以降は速くなります。Triton が必要です。"
+      },
+      "qwen21_cache": {
+        "tooltip": "Qwen-Image 2.1 専用 (Qwen Image 2.1 Cache): KV キャッシュの置き場所と保存方法です。auto = 無劣化。Fast goal または 16 GB 未満のカードでは int8。int8 はキャッシュを半分にし、精度は bf16 並み。int4 は4分の1になりますが、ステップごとの誤差がほぼ倍になります。RAM に置いても速度への影響は小さいです。off = 最も遅くなります。"
+      },
+      "spectrum": {
+        "tooltip": "MOSS Image と Krea 2: Spectrum が一部のステップを実行する代わりに予測します。テストでは見た目の変化はありませんでした（MOSS 約1.7倍、Krea 2 Turbo 約1.35倍、Raw 約1.6倍）。組み込み済みで、インストール不要です。auto = Optimal と Fast のゴール。最初の20%のステップ（レイアウトが形成される部分）は常に実行され、8ステップ未満の実行では動作しません。off = オプトアウト（speed_ups が Auto でも有効）。オンの場合、ステップキャッシュの代わりになります。"
       }
     }
   }

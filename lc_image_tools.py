@@ -209,7 +209,7 @@ class LCAutoWhiteBalance(PreviewImage):
         linears, ests = [], []
         for img in arrays:
             linear = srgb_to_linear(img)
-            # Tested 2026-09-30: skipping clipped / near-black pixels (as ChromaGrade does) made the estimate worse on
+            # Tested 2026-09-30: skipping clipped / near-black pixels made the estimate worse on
             # warm and cool casts, with and without a blown highlight, so every pixel is still measured.
             e = np.empty(3, dtype=np.float64)
             for c in range(3):
@@ -1495,9 +1495,8 @@ class LCColorMatch(PreviewImage):
 
         if method.startswith("oklab"):
             from .lc_oklab import match as _oklab_match
-            matched = _oklab_match(image[..., :3], reference[..., :3], distribution=(method != "oklab"),
-                                   skin_protect=float(skin_protect))
-            result = torch.lerp(image[..., :3].float(), matched.float(), float(strength)).clamp(0, 1)
+            result = _oklab_match(image, reference, distribution=(method != "oklab"),
+                                  skin_protect=float(skin_protect), strength=float(strength))
             return self._finish(image, reference, result, mask)
 
         ref = reference[0:1, ..., :3]  # an RGBA reference: match its color, not its alpha

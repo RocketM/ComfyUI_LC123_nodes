@@ -34,6 +34,15 @@ def switch_graph(kind):
     }
 
 
+def private_comfy_fields(image):
+    fields = {}
+    for kind, data, *_ in image.private_chunks:
+        if kind == b'comf':
+            key, value = data.split(b'\0', 1)
+            fields[key.decode('ascii')] = json.loads(value)
+    return fields
+
+
 class MetadataContractTests(unittest.TestCase):
     def test_cached_random_seed_is_written_to_png_without_changing_execution_inputs(self):
         actual = 2**52 + 123
@@ -55,7 +64,7 @@ class MetadataContractTests(unittest.TestCase):
                 save.LCSaveImage().save(np.zeros((1, 16, 24, 3)), prompt=prompt, extra_pnginfo=extra, unique_id='3', execution_list=execution, hash_resources=False)
             with Image.open(next(Path(tmp).glob('*.png'))) as image:
                 saved_prompt = json.loads(image.info['prompt'])
-                saved_workflow = json.loads(image.info['workflow'])
+                saved_workflow = private_comfy_fields(image)['workflow']
         self.assertEqual(saved_prompt['seed']['inputs']['base_seed'], actual)
         self.assertEqual(saved_workflow['nodes'][0]['widgets_values'], [actual])
         self.assertEqual(saved_workflow['nodes'][0]['widgets_values_named']['base_seed'], actual)
@@ -228,13 +237,34 @@ class MetadataContractTests(unittest.TestCase):
                 for unwanted in ['AddNet', '<lora:', 'Source size', 'Final size', 'incorrect manual model', 'disabled', 'unrelated']:
                     self.assertNotIn(unwanted, params)
                 self.assertEqual(json.loads(image.info['prompt']), prompt)
-                self.assertEqual(json.loads(image.info['workflow']), workflow)
+                self.assertNotIn('workflow', image.info)
+                self.assertEqual(private_comfy_fields(image), {'workflow': workflow})
                 resources = json.loads(image.info['civitaiResources'])
                 self.assertEqual(resources[0]['air'], air)
                 self.assertEqual(resources[1], {**identity, 'weight': .8})
                 self.assertEqual(len(json.loads(image.info['lora_metadata'])['loras']), 1)
                 self.assertNotIn('lora:character', json.loads(image.info['hashes']))
                 self.assertEqual(json.loads(image.info['hashes']), {'model': 'ABC'})
+
+    def test_civitai_falls_back_when_json_escaping_pushes_prompt_over_the_limit(self):
+        prompt = graph([])
+        prompt['2']['inputs']['text'] = '"' * 300_000
+        self.assertLess(len(json.dumps(prompt)), 1024 * 1024)
+        workflow = {'nodes': [{'id': 2, 'title': '光と影'}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(folders, 'get_output_directory', return_value=tmp, create=True), patch.object(folders, 'get_save_image_path', return_value=(tmp, 'batch', 1, '', ''), create=True):
+                save.LCSaveImage().save(np.zeros((2, 8, 8, 3)), prompt=prompt, unique_id='3',
+                                        metadata={'positive': 'test', 'steps': 10}, hash_resources=False,
+                                        extra_pnginfo={'workflow': json.dumps(workflow, ensure_ascii=False), 'custom': 42})
+            files = list(Path(tmp).glob('*.png'))
+            self.assertEqual(len(files), 2)
+            for path in files:
+                with Image.open(path) as image:
+                    self.assertNotIn('workflow', image.info)
+                    self.assertNotIn('prompt', image.info)
+                    self.assertIn('Steps: 10', image.info['parameters'])
+                    self.assertEqual(image.info['custom'], '42')
+                    self.assertEqual(private_comfy_fields(image), {'prompt': prompt, 'workflow': workflow})
 
 
 if __name__ == '__main__':

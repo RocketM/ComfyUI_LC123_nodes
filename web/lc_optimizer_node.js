@@ -447,7 +447,13 @@ function guardQueue() {
 app.registerExtension({
   name: "LC123.OptimizerNode",
   setup() { guardQueue(); },
-  nodeCreated(node) { if (TYPES[node.comfyClass]) setup(node); },
+  nodeCreated(node) {
+    if (TYPES[node.comfyClass]) setup(node);
+    else if (node.comfyClass === "LCModelOptimizerPassthrough") {
+      lcApplyLaunchColor?.(node, COLOR); // same green as the Optimizer
+      node.setSize([DEFAULT_W, node.size?.[1] || 270]); // and its launch width; a saved size is restored after this
+    }
+  },
   loadedGraphNode(node) {
     if (!TYPES[node.comfyClass]) return;
     // base model names that changed (MiniMax H3 is now MiniMax H3 Ref2VA, next to FL2VA; Klein base 9B is now Klein 9B (Base))

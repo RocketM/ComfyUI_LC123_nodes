@@ -59,12 +59,13 @@ TE_NAMES = {(28, 1024, False): "Qwen3 0.6B", (36, 2560, False): "Qwen3 4B", (36,
             (42, 2560, True): "Gemma 4 E4B"}
 VAE_EXPECTS = {"anima": (16, 5), "krea2": (16, 5), "z_image_turbo": (16, 4), "flux2_klein_9b": (32, 4), "flux2_klein_9b_distilled": (32, 4), "flux3_klein": (32, 4), "flux3_klein_base": (32, 4), "ideogram4": (32, 4),
                "qwen_image_21": (64, 5), "ltx25": (128, 2), "krea2_raw": (16, 5), "sdxl": (4, 4), "illustrious": (4, 4), "pony": (4, 4),
-               "moss_image": (32, 4), "moss_image_base": (32, 4), "fibo2_edit_turbo": (32, 4)}
+               "moss_image": (32, 4), "moss_image_base": (32, 4), "fibo2_edit_turbo": (32, 4), "wan22": (16, 5)}
 VAE_NAMES = {(16, 4): "16-channel 2D (Flux 1 / Z-Image)", (16, 5): "16-channel 3D (Wan / Qwen-Image)", (32, 4): "32-channel (Flux 2)",
              (64, 5): "64-channel (Qwen-Image 2.1)", (4, 4): "4-channel (SD / SDXL)", (128, 2): "128-channel (LTX)"}
 MODEL_CLASSES = {"anima": "Anima", "flux2_klein_9b": "Flux2", "flux2_klein_9b_distilled": "Flux2", "ideogram4": "Ideogram4", "krea2": "Krea2", "ltx23": "LTXAV",
                  "ltx25": "LTXAV", "minimax_h3": "MiniMaxH3", "minimax_h3_fl2va": "MiniMaxH3", "minimax_h3_image": "MiniMaxH3Image", "qwen_image_21": "QwenImage21", "z_image_turbo": "ZImage",
-                 "krea2_raw": "Krea2", "sdxl": "SDXL", "illustrious": "SDXL", "pony": "SDXL"}
+                 "krea2_raw": "Krea2", "sdxl": "SDXL", "illustrious": "SDXL", "pony": "SDXL", "sensenova_u16": "SenseNovaU15",
+                 "wan22": "WAN21_T2V"}  # ComfyUI reads both Wan 2.2 A14B experts (I2V and T2V) from the header as WAN21_T2V
 
 
 # the extra parts each base model uses (the nodes are static; this only decides which pickers matter)
@@ -467,6 +468,15 @@ def vae_signature(path):
     return None
 
 
+def h3_still_vae(path):
+    """True for the MiniMax H3 image VAEs (single-frame ViT decoder, proj_out 768 wide: ComfyUI's own test)."""
+    got = _header_shapes(path)
+    if not got:
+        return False
+    s = got[0].get("decoder.proj_out.weight")
+    return bool(s) and s[0] == 768
+
+
 def model_class(path):
     """ComfyUI's own model detection, run on empty placeholder tensors built from the header."""
     got = _header_shapes(path)
@@ -515,6 +525,9 @@ def check_files(profile_id, picks):
             got = TE_NAMES.get(sig, f"{sig[0]} layers, width {sig[1]}{', with vision' if sig[2] else ''}")
             hints.append(("⚠️", f"{name} expects {want[0]}. This text encoder looks like {got}: expect errors or bad results."))
     p = picks.get("vae")
+    if p and profile_id in ("minimax_h3", "minimax_h3_fl2va") and h3_still_vae(p):
+        hints.append(("⚠️", "This is a MiniMax H3 IMAGE VAE: it only decodes still pictures and the video decode will fail. "
+                             "Pick minimax_h3_video_vae_fp16."))
     if p and profile_id in VAE_EXPECTS:
         sig = vae_signature(p)
         want = VAE_EXPECTS[profile_id]
@@ -1052,6 +1065,9 @@ def resolve(profile_id, role, value, goal):
             hit = find_on_disk(v["file"], ROLE_FOLDERS[role])
             if hit:
                 return hit[0], hit[1], v
+        hit = find_on_disk(base, ROLE_FOLDERS[role])
+        if hit:  # the same file moved into a subfolder since the workflow was saved (vae/Minimax/...)
+            return hit[0], hit[1], v
         entry = shipped(value) if role == "model" else None
         if entry:  # one of Lonecat's models saved in the workflow: a renamed copy counts, a download is the user's pick
             hit = locate(entry["file"], ROLE_FOLDERS[role], entry["repo"], entry["path"], entry.get("sha256"))
@@ -1077,6 +1093,10 @@ _META_ROLES = {"model_file": ("model", "diffusion_models"), "text_encoder": ("cl
 def loaded_files(inputs):
     """[(file name relative to its folder, folder)] an LC Model Optimizer node loads with these inputs. Never downloads:
     by the time metadata is written the node has run, so the files are on disk."""
+    if "model_file_1" in inputs or "model_file_2" in inputs:  # LC Dual Model Optimizer: two model slots
+        from . import lc_optimizer_dual
+
+        return lc_optimizer_dual.loaded_files(inputs)
     out = []
     base = inputs.get("base_model")
     base = LEGACY_BASE.get(base, base)
@@ -1136,6 +1156,24 @@ def _call(name, **kw):
     return tuple(getattr(inst, cls.FUNCTION)(**kw))
 
 
+def _gguf_own_forward(m):
+    """GGUF layers keep their packed weights (GGMLTensor) and dequantize them in their own forward. ComfyUI's fused
+    linear_input_act path (Wan FFN, with fp16 accumulation on: --fast or the Optimizer) hands the packed weight straight
+    to comfy_kitchen's fp16 GEMM and fails with 'cutlass_fp16_linear: K mismatch'. comfy_force_forward sends those
+    layers back through their own forward (dequantize, then linear); same result, nothing else changes."""
+    try:
+        n = 0
+        for mod in m.model.modules():
+            if any(c.__name__ == "GGMLLayer" for c in type(mod).__mro__):
+                mod.comfy_force_forward = True
+                n += 1
+        if n:
+            print(f"[LC Optimizer] GGUF: {n} layers use their own forward (no fused fp16 path).")
+    except Exception as e:
+        print(f"[LC Optimizer] GGUF forward guard skipped ({e})")
+    return m
+
+
 def load_model(folder, name):
     """-> (model, clip or None, vae or None, how)"""
     if folder == "checkpoints":
@@ -1147,7 +1185,7 @@ def load_model(folder, name):
         # calcuis's gguf pack first: it reads the newer architectures (MiniMax H3, Krea 2); ComfyUI-GGUF is the fallback
         if "LoaderGGUF" in nodes.NODE_CLASS_MAPPINGS:
             try:
-                return _call("LoaderGGUF", gguf_name=name)[0], None, None, "GGUF (calcuis)"
+                return _gguf_own_forward(_call("LoaderGGUF", gguf_name=name)[0]), None, None, "GGUF (calcuis)"
             except Exception as e:
                 if "UnetLoaderGGUF" not in nodes.NODE_CLASS_MAPPINGS:
                     raise RuntimeError(f"[LC Optimizer] The gguf pack could not load {name} ({e}). Update it in ComfyUI-Manager and "
@@ -1155,7 +1193,7 @@ def load_model(folder, name):
                                        "they were faster than GGUF on every card tested.") from e
                 print(f"[LC Optimizer] The gguf pack could not load {name} ({e}); trying ComfyUI-GGUF.")
         if "UnetLoaderGGUF" in nodes.NODE_CLASS_MAPPINGS:
-            return _call("UnetLoaderGGUF", unet_name=name)[0], None, None, "GGUF"
+            return _gguf_own_forward(_call("UnetLoaderGGUF", unet_name=name)[0]), None, None, "GGUF"
         raise RuntimeError("[LC Optimizer] GGUF files need the gguf pack by calcuis (install \"gguf\" from ComfyUI-Manager).")
     if _is_moss(full_path(folder, name)) and not _native_moss():
         # the MOSS-Image plugin reads OpenMOSS's own checkpoints: with these (fused qkv) files it renders noise
@@ -1685,6 +1723,11 @@ def plan(profile_id, goal, picks, manual=None):
                                        "confidence": pk.get("confidence")}
             else:
                 folder = next((f for f in ROLE_FOLDERS[role] if value in _list(f)), None)
+                name = value
+                if not folder:  # moved into a subfolder since the workflow was saved: the run finds it by file name too
+                    moved = find_on_disk(os.path.basename(value.replace("\\", "/")), ROLE_FOLDERS[role])
+                    if moved:
+                        folder, name = moved
                 row.update(label=os.path.basename(value.replace("\\", "/")), state="disk" if folder else "missing")
                 entry = shipped(value) if (role == "model" and not folder) else None
                 if entry:
@@ -1694,7 +1737,7 @@ def plan(profile_id, goal, picks, manual=None):
                     if prof and entry.get("profile") and entry["profile"] != profile_id:
                         out["hints"].append(("⚠️", f"{entry['family']} is a {profiles().get(entry['profile'], {}).get('name', entry['profile'])} model: set the base model to match."))
                 if folder:
-                    paths[role] = full_path(folder, value)
+                    paths[role] = full_path(folder, name)
                     ckpt = ckpt or (role == "model" and folder == "checkpoints")
         except Exception as e:
             row.update(label=str(value), state="missing", error=str(e))
