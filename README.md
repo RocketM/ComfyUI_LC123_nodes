@@ -15,6 +15,8 @@ Metadata is written when `embed_civitai` is enabled, without changing sampling p
 
 Workflows saved by the earlier feature version with `lc_lora_groups` on LC LoRA Loader migrate to LC Group LoRA Loader when opened. Ordinary original-loader workflows are unchanged.
 
+With both workflow and Civitai metadata enabled, LC Save Image writes oversized graphs after the PNG pixel data so Civitai can generate thumbnails. Drag the original PNG into ComfyUI to restore the full canvas.
+
 ## Installation
 
 Run inside `ComfyUI/custom_nodes`:

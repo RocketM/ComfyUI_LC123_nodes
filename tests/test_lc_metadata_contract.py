@@ -1,6 +1,7 @@
 """Metadata regressions independent of GPU generation and model downloads."""
 
 import copy
+from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
@@ -34,10 +35,11 @@ def switch_graph(kind):
     }
 
 
-def private_comfy_fields(image):
+def trailing_comfy_fields(image):
+    image.load()
     fields = {}
-    for kind, data, *_ in image.private_chunks:
-        if kind == b'comf':
+    for kind, data, *after_idat in image.private_chunks:
+        if kind == b'comf' and after_idat == [True]:
             key, value = data.split(b'\0', 1)
             fields[key.decode('ascii')] = json.loads(value)
     return fields
@@ -64,7 +66,7 @@ class MetadataContractTests(unittest.TestCase):
                 save.LCSaveImage().save(np.zeros((1, 16, 24, 3)), prompt=prompt, extra_pnginfo=extra, unique_id='3', execution_list=execution, hash_resources=False)
             with Image.open(next(Path(tmp).glob('*.png'))) as image:
                 saved_prompt = json.loads(image.info['prompt'])
-                saved_workflow = private_comfy_fields(image)['workflow']
+                saved_workflow = json.loads(image.info['workflow'])
         self.assertEqual(saved_prompt['seed']['inputs']['base_seed'], actual)
         self.assertEqual(saved_workflow['nodes'][0]['widgets_values'], [actual])
         self.assertEqual(saved_workflow['nodes'][0]['widgets_values_named']['base_seed'], actual)
@@ -237,14 +239,39 @@ class MetadataContractTests(unittest.TestCase):
                 for unwanted in ['AddNet', '<lora:', 'Source size', 'Final size', 'incorrect manual model', 'disabled', 'unrelated']:
                     self.assertNotIn(unwanted, params)
                 self.assertEqual(json.loads(image.info['prompt']), prompt)
-                self.assertNotIn('workflow', image.info)
-                self.assertEqual(private_comfy_fields(image), {'workflow': workflow})
+                self.assertEqual(json.loads(image.info['workflow']), workflow)
                 resources = json.loads(image.info['civitaiResources'])
                 self.assertEqual(resources[0]['air'], air)
                 self.assertEqual(resources[1], {**identity, 'weight': .8})
                 self.assertEqual(len(json.loads(image.info['lora_metadata'])['loras']), 1)
                 self.assertNotIn('lora:character', json.loads(image.info['hashes']))
                 self.assertEqual(json.loads(image.info['hashes']), {'model': 'ABC'})
+
+    def test_small_preserialized_canvas_uses_utf8_for_accented_titles(self):
+        workflow = json.dumps({'nodes': [{'id': 2, 'title': 'café'}]}, ensure_ascii=False)
+        with BytesIO() as png:
+            info = save._workflow_pnginfo(graph([]), {'workflow': workflow}, True)
+            Image.new('RGB', (8, 8)).save(png, 'PNG', pnginfo=info)
+            self.assertIn(b'iTXtworkflow\0\0\0\0\0' + workflow.encode('utf-8'), png.getvalue())
+
+    def test_large_canvas_is_stored_after_pixels_only_in_civitai_mode(self):
+        prompt = graph([])
+        # The first canvas trips upstream's threshold. The second trips the upload byte limit.
+        for title in ('x' * 900_000, '光' * 350_000):
+            workflow = {'nodes': [{'id': 2, 'title': title}]}
+            extra = {'workflow': json.dumps(workflow, ensure_ascii=False)}
+            for for_civitai in (False, True):
+                with self.subTest(character=title[0], for_civitai=for_civitai), BytesIO() as png:
+                    Image.new('RGB', (8, 8)).save(png, 'PNG', pnginfo=save._workflow_pnginfo(prompt, extra, for_civitai))
+                    png.seek(0)
+                    with Image.open(png) as image:
+                        self.assertEqual(json.loads(image.info['prompt']), prompt)
+                        if for_civitai:
+                            self.assertNotIn('workflow', image.info)
+                            self.assertEqual(trailing_comfy_fields(image), {'workflow': workflow})
+                        else:
+                            self.assertEqual(json.loads(image.info['workflow']), workflow)
+                            self.assertEqual(trailing_comfy_fields(image), {})
 
     def test_civitai_falls_back_when_json_escaping_pushes_prompt_over_the_limit(self):
         prompt = graph([])
@@ -264,7 +291,7 @@ class MetadataContractTests(unittest.TestCase):
                     self.assertNotIn('prompt', image.info)
                     self.assertIn('Steps: 10', image.info['parameters'])
                     self.assertEqual(image.info['custom'], '42')
-                    self.assertEqual(private_comfy_fields(image), {'prompt': prompt, 'workflow': workflow})
+                    self.assertEqual(trailing_comfy_fields(image), {'prompt': prompt, 'workflow': workflow})
 
 
 if __name__ == '__main__':
