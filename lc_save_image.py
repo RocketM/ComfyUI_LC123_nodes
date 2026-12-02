@@ -27,6 +27,7 @@ from . import lc_civitai_lookup  # noqa: F401  (loaded here so LC Save Video can
 
 
 META_TYPE = "LC_SAVE_META"
+_CIVITAI_COMFY_LIMIT = 1024 * 1024
 
 
 def _tensor_to_pil(image) -> Image.Image:
@@ -78,6 +79,32 @@ def _cached_seed_metadata(prompt, extra_pnginfo, save_node_id, execution_list):
             nodes.append(node)
         extra_pnginfo = {**extra_pnginfo, "workflow": {**workflow, "nodes": nodes}}
     return prompt, extra_pnginfo
+
+
+def _workflow_pnginfo(prompt, extra_pnginfo, for_civitai):
+    info = PngInfo()
+    if prompt is not None:
+        if for_civitai:
+            # is_changed is a runtime cache fingerprint; it can contain NaN.
+            prompt = {nid: {k: v for k, v in node.items() if k != "is_changed"}
+                      for nid, node in prompt.items()}
+        text = json.dumps(prompt)
+        # The site JSON-stringifies its graph string again before measuring it.
+        # The prompt-only ComfyUI reader has a longer wrapper than the A1111 reader.
+        if for_civitai and (len(text) > _CIVITAI_COMFY_LIMIT or
+                            len(json.dumps('{"prompt": ' + text + ', "workflow": undefined}')) > _CIVITAI_COMFY_LIMIT):
+            info.add(b"comf", b"prompt\0" + text.encode("ascii"))
+        else:
+            info.add_text("prompt", text)
+    for key, value in (extra_pnginfo or {}).items():
+        if value is None or key in {"parameters", "hashes", "civitaiResources", "civitai_air", "lora_metadata", "metadata_warnings", "prompt"}:
+            continue
+        text = value if isinstance(value, str) else json.dumps(value)
+        if for_civitai and key == "workflow":
+            info.add(b"comf", b"workflow\0" + text.encode("utf-8"))
+        else:
+            info.add_text(key, text)
+    return info
 
 
 def _txt(v) -> str:
@@ -553,7 +580,7 @@ class LCSaveImage:
                         "default": True,
                         "label_on": "workflow",
                         "label_off": "no workflow",
-                        "tooltip": "Write Comfy prompt + workflow JSON into the PNG.",
+                        "tooltip": "Embed the ComfyUI execution graph and canvas in the PNG. With CivitAI parameters on, the canvas and any oversized execution graph use ComfyUI's private comf chunks.",
                     },
                 ),
                 "embed_civitai": (
@@ -701,9 +728,10 @@ class LCSaveImage:
                 buckets = None
                 hash_bits = None
 
-        saved_prompt, saved_pnginfo = prompt, extra_pnginfo
+        workflow_info = PngInfo()
         if fmt == "png" and embed_workflow:
             saved_prompt, saved_pnginfo = _cached_seed_metadata(prompt, extra_pnginfo, unique_id, execution_list)
+            workflow_info = _workflow_pnginfo(saved_prompt, saved_pnginfo, embed_civitai)
 
         for i in range(n):
             pil = _tensor_to_pil(batch[i])
@@ -731,14 +759,7 @@ class LCSaveImage:
             save_kwargs = {}
             if fmt == "png":
                 info = PngInfo()
-                if embed_workflow:
-                    if saved_prompt is not None:
-                        info.add_text("prompt", json.dumps(saved_prompt))
-                    if saved_pnginfo is not None:
-                        for k, v in saved_pnginfo.items():
-                            if v is None or k in {"parameters", "hashes", "civitaiResources", "civitai_air", "lora_metadata", "metadata_warnings", "prompt"}:
-                                continue
-                            info.add_text(k, json.dumps(v) if not isinstance(v, str) else v)
+                info.chunks.extend(workflow_info.chunks)
                 if params:
                     info.add_text("parameters", params)
                 if embed_civitai:
