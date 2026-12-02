@@ -165,6 +165,7 @@ function hubControl(g) {
   for (const hub of allNodes(g)) {
     if (!HUBS.has(hub.type)) continue;
     if (hub._lcHubReady === false || hub._lcStabilizing) continue;
+    if (hub.mode === MUTE || hub.mode === BYPASS) continue; // the hub itself is bypassed / muted: no say
     const pairs = Math.floor((hub.inputs?.length || 0) / 2);
     for (let p = 0; p < pairs; p++) {
       const o = originOf(g, hub.inputs[p * 2]);
