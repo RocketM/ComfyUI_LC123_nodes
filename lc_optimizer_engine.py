@@ -1366,6 +1366,18 @@ VEDA_SETTINGS = dict(predictor=VEDA_PREDICTOR, generated_sparsity="32", referenc
 VEDA_MAX_MP = SPECTRUM_MIN_MP
 VEDA_KEY = "veda_sparse_attention"  # Veda's own callback key
 
+# Spark-H3 (zechengtang/Spark-H3, Apache-2.0, installed separately): top-k sparse attention for MiniMax H3 on RTX 30 / 40 /
+# 50 cards (its installer exposes the one node built for the card: SM86, SM89 or SM120). 2026-12-06 bench, 736x928, 158 frames, 8-step turbo, 3 seeds, no Sage: 92 s -> 48 s (speed) / 59 s
+# (fidelity), face match equal or better, speech the same. Through the Optimizer with Sage: sampling 44 s -> 34 s. Speed = sparse from the first step, fidelity = the first 2 steps full
+# attention. Clips under 12288 tokens (a 512x512 5 s voice take) stay full attention by Spark's own rule.
+# The node's mode widget only fills the warmup widgets in the browser, so the warmup is set here directly.
+SPARK_PROFILES = {"minimax_h3", "minimax_h3_fl2va"}
+SPARK_NODES = {(12, 0): "MiniMaxH3SparkAttentionSM120", (8, 9): "MiniMaxH3SparkAttentionSM89", (8, 6): "MiniMaxH3SparkAttentionSM86"}
+SPARK_CHOICES = ["auto", "speed", "fidelity", "off"]
+SPARK_WARMUP = {"speed": 0, "fidelity": 2}
+SPARK_SETTINGS = dict(mode="custom", steps=200, warmup_mode="warmup_steps", warmup_ratio=0.0, topk_mode="topk_ratio",
+                      topk_ratio=0.2, topk_blocks=228, dense_layers=0, min_tokens=12288, strict=False)
+
 # Spectrum for image models is our own (lc_spectrum), nothing to install. Every 2nd middle step forecast on Optimal:
 # MOSS 1.7x (2.1x on an 8 GB laptop), Krea 2 Turbo 1.36x at 10 steps, Raw 1.6x at 52 steps, no visible change.
 # Every 3rd on Fast: MOSS 2.1x with a sign's lettering style changed; on Krea 2 Turbo it left a ghost pattern, so Turbo
@@ -1428,6 +1440,25 @@ def _veda_installed():
         return VEDA_NODE in nodes.NODE_CLASS_MAPPINGS and VEDA_PREDICTOR in folder_paths.get_filename_list("veda")
     except Exception:
         return False
+
+
+def _spark_node():
+    """(node name, None) when Spark can run on this card, else (None, why not)."""
+    try:
+        import nodes
+        import torch
+
+        if not any(n in nodes.NODE_CLASS_MAPPINGS for n in SPARK_NODES.values()):
+            return None, "not installed: ComfyUI-Spark-H3 by zechengtang (GitHub)"
+        cap = tuple(torch.cuda.get_device_capability()) if torch.cuda.is_available() else None
+        name = SPARK_NODES.get(cap)
+        if not name:
+            return None, "needs an RTX 30, 40 or 50 card"
+        if name not in nodes.NODE_CLASS_MAPPINGS:
+            return None, "installed for a different card: reinstall ComfyUI-Spark-H3 on this machine"
+        return name, None
+    except Exception as e:
+        return None, f"could not check: {e}"
 
 
 def _spectrum_installed():
@@ -1502,6 +1533,24 @@ def plan_speedups(profile_id, goal, manual=None):
                 "Auto keeps Sage attention. Set to on to try it under the MP limit")
             rows.append({"key": "veda", "label": "Veda (sparse attention, low res)", "state": "on" if on else "off",
                          "value": want == "on", "why": why})
+
+    if profile_id in SPARK_PROFILES:
+        want = (manual.get("spark") or "auto")
+        how = "speed" if want == "auto" else want
+        _, missing = _spark_node()
+        veda_on = any(r["key"] == "veda" and r["state"] == "on" for r in rows)
+        if how == "off":
+            rows.append({"key": "spark", "label": "Spark (sparse attention)", "state": "off", "value": None, "why": "set by hand"})
+        elif missing:
+            rows.append({"key": "spark", "label": "Spark (sparse attention)", "state": "na", "value": None, "why": missing})
+        elif veda_on:
+            rows.append({"key": "spark", "label": "Spark (sparse attention)", "state": "off", "value": None,
+                         "why": "Veda is on (one sparse attention at a time)"})
+        else:
+            why = ("about 1.3x faster sampling on top of Sage, same face and speech" if how == "speed"
+                   else "the first 2 steps full attention, a little slower than speed")
+            rows.append({"key": "spark", "label": f"Spark (sparse attention, {how})", "state": "on", "value": how,
+                         "why": why if want == "auto" else f"set by hand: {why}"})
 
     if profile_id in SPECTRUM_PROFILES:
         want = (manual.get("spectrum") or "auto")
@@ -1600,6 +1649,9 @@ def apply_speedups(model, rows):
         elif r["key"] == "veda":
             m = _call(VEDA_NODE, model=m, **VEDA_SETTINGS)[0]
             state["veda"], state["veda_force"] = _veda_patch(m), bool(r["value"])
+            applied.append(r["label"])
+        elif r["key"] == "spark":
+            m = _call(_spark_node()[0], model=m, warmup_steps=SPARK_WARMUP[r["value"]], **SPARK_SETTINGS)[0]
             applied.append(r["label"])
         elif r["key"] == "spectrum" and isinstance(r["value"], tuple):  # image models: our own
             from . import lc_spectrum

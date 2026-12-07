@@ -19,7 +19,7 @@ const SLOTS = [
 ];
 const SHARED = [["vae", "vae", "VAE"], ["audio_vae", "audio_vae", "Audio VAE"], ["latent_upscaler", "upscaler", "Latent upscaler"]];
 const HIDDEN = ["model_1_on", "model_file_1", "text_encoder_1", "model_2_on", "model_file_2", "text_encoder_2", "vae", "audio_vae", "latent_upscaler"];
-const MANUAL = ["attention", "fp16_accumulation", "step_cache", "torch_compile", "qwen21_cache", "spectrum", "veda"];
+const MANUAL = ["attention", "fp16_accumulation", "step_cache", "torch_compile", "qwen21_cache", "spectrum", "veda", "spark"];
 const LEGEND = {
   picker: "★ recommended for this machine · ⬇ downloads on the first run · 📦 from the checkpoint",
   file: "✅ on disk · ⬇️ downloads on the first run (you picked it) · ★⬇ not on disk: pick it to download · 📦 from the checkpoint · ⚠️ not found",
@@ -388,6 +388,7 @@ function applyManual(node) {
   if (base.startsWith("MiniMax H3") && !base.includes("Image")) {
     showWidget(wByName(node, "spectrum"));
     showWidget(wByName(node, "veda"));
+    showWidget(wByName(node, "spark"));
   }
   if (base.startsWith("MOSS Image") || base.startsWith("Krea 2")) showWidget(wByName(node, "spectrum"));
   if (!base.startsWith("Qwen-Image 2.1") && !manual) hideWidget(wByName(node, "qwen21_cache"));
@@ -551,6 +552,9 @@ app.registerExtension({
   nodeCreated(node) { if (node.comfyClass === CLASS) setup(node); },
   loadedGraphNode(node) {
     if (node.comfyClass !== CLASS) return;
+    // spark came after the status panel's saved slot, so workflows saved before 1.58.7 load it blank: back to auto
+    const sw = wByName(node, "spark");
+    if (sw && !(sw.options?.values || []).includes(sw.value)) sw.value = "auto";
     setup(node);
     applyManual(node);
     node._lcDualRefresh?.();
