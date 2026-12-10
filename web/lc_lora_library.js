@@ -112,6 +112,8 @@ export function installLibraryStyles() {
   .lc-group-lora-strength-mode option::checkmark{display:none}
 }
 .lc-library-picker{width:min(1100px,94vw);height:min(780px,88vh);max-height:94vh;min-width:min(640px,94vw);min-height:min(420px,88vh)}
+/* Only Add has a visible batch confirmation; saved or dragged bounds use inline margins. */
+.lc-library-picker:has(.lc-library-batch-confirm:not([hidden])){margin:auto}
 .lc-library-tools>.lc-library-icon-button{width:38px;height:38px;flex-basis:38px;background:var(--comfy-input-bg,#222);border-color:var(--lc-border)}
 .lc-library-search{flex:1}
 .lc-library-resize{position:absolute;touch-action:none;z-index:3}

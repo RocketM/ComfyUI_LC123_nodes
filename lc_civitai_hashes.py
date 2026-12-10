@@ -310,7 +310,8 @@ def _collect_from_prompt(prompt, skip_ids=None) -> list[tuple[str, str | None]]:
             except Exception:
                 pass
             continue
-        if class_type in ('LCLoraLoader', 'LCGroupLoraLoader', 'LCGroupLoraLoaderStack'):
+        if class_type in ('LCLoraLoader', 'LCGroupLoraLoader', 'LCGroupLoraLoaderStack',
+                          'RainSoundsGroupLoraLoader', 'RainSoundsGroupLoraLoaderStack'):
             widgets = node.get('widgets_values')
             values = [inputs.get('lora_rows')]
             if isinstance(widgets, dict):

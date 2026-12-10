@@ -1,6 +1,7 @@
 """Run with python -m unittest discover -s tests, without starting ComfyUI."""
 
 import importlib
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -38,6 +39,95 @@ def graph(rows, model=True, clip=True):
 
 
 class LCLoraMetadataTests(unittest.TestCase):
+    def test_rainsounds_loader_weights_and_optional_connections(self):
+        rows = [{'on': True, 'lora': 'shared.safetensors', 'strength': 0.7},
+                {'on': True, 'lora': 'split.safetensors', 'strength': -0.3, 'strengthTwo': 0.2},
+                {'on': True, 'lora': 'clip.safetensors', 'strength': 0, 'strengthTwo': 0.8},
+                {'on': False, 'lora': 'off.safetensors', 'strength': 1},
+                {'on': True, 'lora': 'zero.safetensors', 'strength': 0, 'strengthTwo': 0},
+                {'lora': 'unset.safetensors', 'strength': 1},
+                {'on': True, 'lora': 'default.safetensors'},
+                {'on': True, 'lora': 'invalid.safetensors', 'strength': 'bad'}]
+        for model, clip in [(True, True), (True, False), (False, True), (False, False)]:
+            with self.subTest(model=model, clip=clip):
+                prompt = graph(rows, model, clip)
+                prompt['1']['class_type'] = 'RainSoundsGroupLoraLoader'
+                result = metadata.collect_lora_metadata(prompt, '3')['loras']
+                expected = [(0.7, 0.7), (-0.3, 0.2), (0, 0.8), (1, 1), (0, 0), (1, 1), (1, 1), (0, 0)]
+                expected = [(m if model else 0, c if clip else 0) for m, c in expected]
+                self.assertEqual([(r['strength_model'], r['strength_clip']) for r in result], expected)
+                self.assertEqual([r['enabled'] for r in result], [True, True, True, False, True, False, True, True])
+                self.assertEqual([r['nonzero_or_unresolved'] for r in result],
+                                 [r['enabled'] and (m != 0 or c != 0) for r, (m, c) in zip(result, expected)])
+                self.assertTrue(all(r['scope'] == 'image_upstream' for r in result))
+
+    def test_rainsounds_hash_scan_matches_loader_row_defaults(self):
+        rows = json.dumps([{'on': True, 'lora': 'clip.safetensors', 'strength': 0, 'strengthTwo': 0.8},
+                           {'on': True, 'lora': 'default.safetensors'},
+                           {'on': False, 'lora': 'off.safetensors', 'strength': 1},
+                           {'lora': 'unset.safetensors', 'strength': 1},
+                           {'on': True, 'lora': 'invalid.safetensors', 'strength': 'bad'},
+                           {'on': True, 'lora': 'zero.safetensors', 'strength': 0}])
+        for kind in ('RainSoundsGroupLoraLoader', 'RainSoundsGroupLoraLoaderStack'):
+            for payload in ({'inputs': {'lora_rows': rows}}, {'widgets_values': [rows]},
+                            {'widgets_values': {'lora_rows': rows}}):
+                with self.subTest(kind=kind, payload=payload):
+                    prompt = {'1': {'class_type': kind, **payload}}
+                    self.assertEqual(hashes._collect_from_prompt(prompt),
+                                     [('clip.safetensors', 'loras'), ('default.safetensors', 'loras')])
+                    self.assertEqual(hashes._collect_from_prompt(prompt, {'1'}), [])
+
+    def test_rainsounds_stack_chain_and_unselected_branch(self):
+        prompt = graph([{'on': True, 'lora': 'direct.safetensors', 'strength': 0.7}])
+        prompt['1']['class_type'] = 'RainSoundsGroupLoraLoader'
+        prompt['1']['inputs']['lora_stack'] = ['stack', 0]
+        prompt['stack'] = {'class_type': 'RainSoundsGroupLoraLoaderStack', 'inputs': {'lora_rows': json.dumps([
+            {'on': True, 'lora': 'stack.safetensors', 'strength': 0.3, 'strengthTwo': 0.8},
+            {'on': False, 'lora': 'off.safetensors', 'strength': 1}])}}
+        prompt['unused'] = {'class_type': 'RainSoundsGroupLoraLoaderStack', 'inputs': {'lora_rows': json.dumps([
+            {'on': True, 'lora': 'unused.safetensors', 'strength': 1}])}}
+        prompt['switch'] = {'class_type': 'LCBooleanSwitch', 'inputs': {
+            'state': True, 'on_true': ['1', 0], 'on_false': ['unused', 0]}}
+        prompt['2']['inputs'] = {'model': ['switch', 0]}
+        data = metadata.collect_lora_metadata(prompt, '3')
+        self.assertEqual([r['filename'] for r in data['loras']],
+                         ['direct.safetensors', 'stack.safetensors', 'off.safetensors', 'unused.safetensors'])
+        self.assertEqual((data['loras'][1]['strength_model'], data['loras'][1]['strength_clip']), (0.3, 0.8))
+        self.assertEqual(data['loras'][-1]['scope'], 'configured_only')
+        with patch.object(hashes, '_resolve', side_effect=lambda name, hint: (name, 'lora')), \
+             patch.object(hashes, 'autov2', side_effect=lambda path: path) as digest:
+            result = hashes.collect_hashes(prompt, save_node_id='3', lora_metadata=data)
+        self.assertEqual([call.args[0] for call in digest.call_args_list], ['direct.safetensors', 'stack.safetensors'])
+        self.assertEqual(len(result['lora']), 2)
+
+    def test_rainsounds_png_round_trip_with_resources_and_hashes(self):
+        prompt = graph([{'on': True, 'lora': 'known.safetensors', 'strength': 0.7, 'strengthTwo': 0.2},
+                        {'on': True, 'lora': 'hashed.safetensors', 'strength': 0.3},
+                        {'on': False, 'lora': 'off.safetensors', 'strength': 1}])
+        prompt['1']['class_type'] = 'RainSoundsGroupLoraLoader'
+        with tempfile.TemporaryDirectory() as tmp:
+            known, hashed = Path(tmp) / 'known.safetensors', Path(tmp) / 'hashed.safetensors'
+            known.write_bytes(b'known test weights')
+            hashed.write_bytes(b'unregistered test weights')
+            known.with_suffix('.civitai.info').write_text(json.dumps({
+                'id': 200, 'modelId': 100, 'model': {'type': 'LORA'},
+                'files': [{'hashes': {'SHA256': hashlib.sha256(known.read_bytes()).hexdigest()}}]}), encoding='utf-8')
+            with patch.object(folders, 'get_output_directory', return_value=tmp, create=True), \
+                 patch.object(folders, 'get_save_image_path', return_value=(tmp, 'test', 1, '', ''), create=True), \
+                 patch.object(hashes, '_resolve', side_effect=lambda name, hint: (str(Path(tmp) / name), 'lora')):
+                save.LCSaveImage().save(np.zeros((1, 16, 24, 3), dtype=np.float32),
+                                       metadata={'positive': 'test'}, prompt=prompt, unique_id='3')
+            with Image.open(next(Path(tmp).glob('*.png'))) as image:
+                data = json.loads(image.info['lora_metadata'])
+                self.assertEqual((data['loras'][0]['strength_model'], data['loras'][0]['strength_clip']), (0.7, 0.2))
+                self.assertEqual([r['filename'] for r in data['loras']], ['known.safetensors', 'hashed.safetensors'])
+                self.assertEqual(json.loads(image.info['civitaiResources']),
+                                 [{'type': 'lora', 'modelId': 100, 'modelVersionId': 200, 'weight': 0.7}])
+                expected_hash = hashlib.sha256(hashed.read_bytes()).hexdigest()[:10].upper()
+                self.assertEqual(json.loads(image.info['hashes']), {'lora:hashed': expected_hash})
+                self.assertIn('Lora hashes:', image.info['parameters'])
+                self.assertNotIn('off:', image.info['parameters'])
+
     def test_upstream_lora_manager_rows_and_text(self):
         for value in ([{'name': 'character', 'strength': 0, 'clipStrength': 0.8, 'active': True}],
                       {'__value__': [{'name': 'character', 'strength': 0, 'clipStrength': 0.8, 'active': True}]}):
