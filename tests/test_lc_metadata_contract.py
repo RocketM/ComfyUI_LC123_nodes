@@ -35,14 +35,19 @@ def switch_graph(kind):
     }
 
 
-def trailing_comfy_fields(image):
-    image.load()
-    fields = {}
-    for kind, data, *after_idat in image.private_chunks:
-        if kind == b'comf' and after_idat == [True]:
-            key, value = data.split(b'\0', 1)
-            fields[key.decode('ascii')] = json.loads(value)
-    return fields
+def trailing_text_types(png):
+    chunks = []
+    offset = 8
+    while offset < len(png):
+        length = int.from_bytes(png[offset:offset + 4], 'big')
+        kind = png[offset + 4:offset + 8]
+        if kind[2:3].islower():
+            raise AssertionError(f'Invalid PNG chunk type {kind!r}')
+        chunks.append((kind, png[offset + 8:offset + 8 + length]))
+        offset += length + 12
+    last_idat = max(i for i, (kind, _) in enumerate(chunks) if kind == b'IDAT')
+    return {data.split(b'\0', 1)[0]: kind for kind, data in chunks[last_idat + 1:]
+            if kind in (b'tEXt', b'iTXt')}
 
 
 class MetadataContractTests(unittest.TestCase):
@@ -250,7 +255,8 @@ class MetadataContractTests(unittest.TestCase):
     def test_small_preserialized_canvas_uses_utf8_for_accented_titles(self):
         workflow = json.dumps({'nodes': [{'id': 2, 'title': 'café'}]}, ensure_ascii=False)
         with BytesIO() as png:
-            info = save._workflow_pnginfo(graph([]), {'workflow': workflow}, True)
+            info, tail = save._workflow_pnginfo(graph([]), {'workflow': workflow}, True)
+            self.assertFalse(tail)
             Image.new('RGB', (8, 8)).save(png, 'PNG', pnginfo=info)
             self.assertIn(b'iTXtworkflow\0\0\0\0\0' + workflow.encode('utf-8'), png.getvalue())
 
@@ -261,17 +267,22 @@ class MetadataContractTests(unittest.TestCase):
             workflow = {'nodes': [{'id': 2, 'title': title}]}
             extra = {'workflow': json.dumps(workflow, ensure_ascii=False)}
             for for_civitai in (False, True):
-                with self.subTest(character=title[0], for_civitai=for_civitai), BytesIO() as png:
-                    Image.new('RGB', (8, 8)).save(png, 'PNG', pnginfo=save._workflow_pnginfo(prompt, extra, for_civitai))
-                    png.seek(0)
+                with self.subTest(character=title[0], for_civitai=for_civitai), tempfile.TemporaryDirectory() as tmp:
+                    info, tail = save._workflow_pnginfo(prompt, extra, for_civitai)
+                    png = Path(tmp, 'canvas.png')
+                    canvas = Image.new('RGB', (8, 8))
+                    if tail:
+                        save._save_png_with_tail(canvas, str(png), info, tail)
+                    else:
+                        canvas.save(png, 'PNG', pnginfo=info)
+                    expected = {b'workflow': b'tEXt' if title.isascii() else b'iTXt'} if for_civitai else {}
+                    self.assertEqual(trailing_text_types(png.read_bytes()), expected)
                     with Image.open(png) as image:
                         self.assertEqual(json.loads(image.info['prompt']), prompt)
                         if for_civitai:
                             self.assertNotIn('workflow', image.info)
-                            self.assertEqual(trailing_comfy_fields(image), {'workflow': workflow})
-                        else:
-                            self.assertEqual(json.loads(image.info['workflow']), workflow)
-                            self.assertEqual(trailing_comfy_fields(image), {})
+                        image.load()
+                        self.assertEqual(json.loads(image.info['workflow']), workflow)
 
     def test_civitai_falls_back_when_json_escaping_pushes_prompt_over_the_limit(self):
         prompt = graph([])
@@ -286,12 +297,15 @@ class MetadataContractTests(unittest.TestCase):
             files = list(Path(tmp).glob('*.png'))
             self.assertEqual(len(files), 2)
             for path in files:
+                self.assertEqual(trailing_text_types(path.read_bytes()), {b'prompt': b'tEXt', b'workflow': b'iTXt'})
                 with Image.open(path) as image:
                     self.assertNotIn('workflow', image.info)
                     self.assertNotIn('prompt', image.info)
                     self.assertIn('Steps: 10', image.info['parameters'])
                     self.assertEqual(image.info['custom'], '42')
-                    self.assertEqual(trailing_comfy_fields(image), {'prompt': prompt, 'workflow': workflow})
+                    image.load()
+                    self.assertEqual(json.loads(image.info['prompt']), prompt)
+                    self.assertEqual(json.loads(image.info['workflow']), workflow)
 
 
 if __name__ == '__main__':

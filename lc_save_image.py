@@ -13,10 +13,11 @@ from __future__ import annotations
 import json
 import os
 import re
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 from PIL import Image
-from PIL.PngImagePlugin import PngInfo
+from PIL.PngImagePlugin import PngInfo, putchunk
 
 import folder_paths
 
@@ -101,26 +102,47 @@ def _workflow_pnginfo(prompt, extra_pnginfo, for_civitai):
             continue
         texts[key] = value if isinstance(value, str) else json.dumps(value)
 
-    private = set()
+    trailing = set()
     if for_civitai:
         prompt_text = texts.get("prompt", "undefined")
         if len(prompt_text) > _CIVITAI_COMFY_THRESHOLD or _exceeds_comfy_upload_limit(prompt_text):
-            private.update(("prompt", "workflow"))
+            trailing.update(("prompt", "workflow"))
         elif (sum(len(text) for text in texts.values()) > _CIVITAI_COMFY_THRESHOLD
               or _exceeds_comfy_upload_limit(prompt_text, texts.get("workflow", "undefined"))):
-            private.add("workflow")
+            trailing.add("workflow")
 
-    info = PngInfo()
+    info, tail = PngInfo(), PngInfo()
     for key, text in texts.items():
-        if key in private:
-            # Civitai can serve the full PNG for thumbnail requests when a large comf precedes IDAT.
-            info.add(b"comf", key.encode("ascii") + b"\0" + text.encode("utf-8"), after_idat=True)
-        elif key == "workflow" and not text.isascii():
+        target = tail if key in trailing else info
+        if key == "workflow" and not text.isascii():
             # ComfyUI decodes both tEXt and iTXt as UTF-8, including pre-serialized canvases.
-            info.add_itxt(key, text)
+            target.add_itxt(key, text)
         else:
-            info.add_text(key, text)
-    return info
+            target.add_text(key, text)
+    return info, tail.chunks
+
+
+def _append_before_iend(stream, chunks):
+    # Pillow emits standard text before IDAT, so add the trailing text to the saved PNG.
+    offset = stream.seek(-12, os.SEEK_END)
+    if stream.read(8) != b"\0\0\0\0IEND":
+        raise ValueError("PNG does not end with IEND")
+    stream.seek(offset)
+    for chunk in chunks:
+        putchunk(stream, *chunk[:2])
+    putchunk(stream, b"IEND", b"")
+
+
+def _save_png_with_tail(image, path, pnginfo, chunks):
+    stream = NamedTemporaryFile(dir=os.path.dirname(path), prefix=".lc-save-", suffix=".tmp", delete=False)
+    try:
+        with stream:
+            image.save(stream, format="PNG", pnginfo=pnginfo)
+            _append_before_iend(stream, chunks)
+        os.replace(stream.name, path)
+    finally:
+        if os.path.exists(stream.name):
+            os.unlink(stream.name)
 
 
 def _txt(v) -> str:
@@ -744,10 +766,10 @@ class LCSaveImage:
                 buckets = None
                 hash_bits = None
 
-        workflow_info = PngInfo()
+        workflow_info, trailing_chunks = PngInfo(), []
         if fmt == "png" and embed_workflow:
             saved_prompt, saved_pnginfo = _cached_seed_metadata(prompt, extra_pnginfo, unique_id, execution_list)
-            workflow_info = _workflow_pnginfo(saved_prompt, saved_pnginfo, embed_civitai)
+            workflow_info, trailing_chunks = _workflow_pnginfo(saved_prompt, saved_pnginfo, embed_civitai)
 
         for i in range(n):
             pil = _tensor_to_pil(batch[i])
@@ -803,11 +825,14 @@ class LCSaveImage:
                 if params:
                     save_kwargs["comment"] = params[:20000]
 
-            try:
-                pil.save(dest, format="JPEG" if fmt == "jpeg" else fmt.upper(), **save_kwargs)
-            except TypeError:
-                save_kwargs.pop("comment", None)
-                pil.save(dest, format="JPEG" if fmt == "jpeg" else fmt.upper(), **save_kwargs)
+            if trailing_chunks:
+                _save_png_with_tail(pil, dest, info, trailing_chunks)
+            else:
+                try:
+                    pil.save(dest, format="JPEG" if fmt == "jpeg" else fmt.upper(), **save_kwargs)
+                except TypeError:
+                    save_kwargs.pop("comment", None)
+                    pil.save(dest, format="JPEG" if fmt == "jpeg" else fmt.upper(), **save_kwargs)
             last_path = dest
             results.append({
                 "filename": fname,
