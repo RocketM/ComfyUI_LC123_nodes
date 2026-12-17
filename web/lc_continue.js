@@ -8,7 +8,7 @@
  * back their last number (lc_seed.py). The server then takes everything above the hold from its cache.
  *
  * A hold reports itself with ui `lc_hold` (a fresh stamp per stop; a cached replay of the same stamp is ignored).
- * After one, the next queue is a Continue: Run, or LC Stop's play button. One Continue, then runs are normal again.
+ * Run starts a fresh random draft while its LC Stop stays enabled. Play explicitly continues the held draft.
  */
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
@@ -16,7 +16,7 @@ import { api } from "../../scripts/api.js";
 const CONTROLS = new Set(["control_after_generate", "control_before_generate"]);
 
 let last = null; // the last queued prompt (API format)
-let pending = false; // a hold stopped the last run
+let pending = null; // which node reported the hold
 let force = false;
 const seen = new Set(); // hold stamps already counted
 
@@ -40,6 +40,28 @@ function moved(node, name) {
   const link = node?.inputs?.find((x) => x.name === name)?.link;
   const src = link != null ? node.graph?.getNodeById(node.graph.links?.[link]?.origin_id) : null;
   if (src?.type === "PrimitiveNode" && src !== node) return moved(src, src.widgets?.[0]?.name);
+  return false;
+}
+
+// Only the seed feeding this stop matters. An unrelated random branch must not change how a hold resumes.
+function freshRandomDraft(output, heldId) {
+  const stop = output[heldId];
+  if (stop?.class_type !== "LCStop" || stop.inputs?.enable !== true) return false;
+  const stack = [stop.inputs.In];
+  const visited = new Set();
+  while (stack.length) {
+    const link = stack.pop();
+    if (!Array.isArray(link) || link.length !== 2 || !Number.isInteger(link[1])) continue;
+    const id = String(link[0]);
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const source = output[id];
+    if (!source?.inputs) continue;
+    if (source.class_type === "LCSeed" && String(source.inputs.base_seed) === "-1") return true;
+    for (const input of Object.values(source.inputs)) {
+      if (Array.isArray(input)) stack.push(input);
+    }
+  }
   return false;
 }
 
@@ -82,7 +104,7 @@ app.registerExtension({
     api.queuePrompt = async function (number, data, ...rest) {
       // Continue never blocks a queue: if anything here fails, the prompt goes through as it came
       try {
-        if ((pending || force) && data?.output) {
+        if (data?.output && (force || (pending && !freshRandomDraft(data.output, pending.node)))) {
           const wf = data.workflow;
           data = {
             ...data,
@@ -95,7 +117,7 @@ app.registerExtension({
       } catch (e) {
         console.warn("[LC Continue] skipped:", e);
       }
-      pending = false;
+      pending = null;
       force = false;
       return queuePrompt.call(this, number, data, ...rest);
     };
@@ -103,7 +125,7 @@ app.registerExtension({
       const stamp = e.detail?.output?.lc_hold?.[0];
       if (stamp == null || seen.has(stamp)) return;
       seen.add(stamp);
-      pending = true;
+      pending = { node: e.detail.node ?? e.detail.display_node };
     });
   },
 });
