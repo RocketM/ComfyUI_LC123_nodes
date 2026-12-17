@@ -88,7 +88,7 @@ const COLORS = {
     LCShowAny: { color: "#28281E", bgcolor: "#28281E" },
     LCWidgetToString: { color: "#324B4B", bgcolor: "#324B4B" },
     LCJoinStrings: { color: "#28281E", bgcolor: "#28281E" },
-    LCPromptToConditioning: { color: "#28281E", bgcolor: "#28281E", size: [270, 50] },
+    LCPromptToConditioning: { color: "#28281E", bgcolor: "#28281E", size: [270, 80] },
     LCPromptToConditioningZero: { color: "#28281E", bgcolor: "#28281E", size: [270, 60] },
     LCWeightedPrompt: { color: "#232", bgcolor: "#353" },
     LCAnimaBoxPrompt: { color: "#232", bgcolor: "#353" },
