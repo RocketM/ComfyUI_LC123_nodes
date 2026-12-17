@@ -137,6 +137,8 @@ function restoreValues(node, values) {
   set("block", ok ? values[3] : "on change");
   set("last_in", ok && typeof values[4] === "string" ? values[4] : "");
   set("extra", ok && typeof values[5] === "string" ? values[5] : "");
+  // Older saves put the empty word-box widget in this slot.
+  set("bypass_encoding", typeof values[6] === "boolean" ? values[6] : true);
 }
 
 function hideWidget(w) {

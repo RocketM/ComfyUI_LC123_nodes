@@ -68,6 +68,9 @@ class LCAddWeights:
                                                "sampling."}),
                 "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 2.0, "step": 0.05,
                                        "tooltip": "Scales every weight, like strength on LC Weighted Prompt."}),
+                "bypass_encoding": ("BOOLEAN", {"default": True,
+                                               "tooltip": "Skip text encoding when no model weights apply. Turn off to "
+                                                          "always encode with Krea 2 or MOSS and a connected clip."}),
             },
         }
 
@@ -81,7 +84,7 @@ class LCAddWeights:
     DESCRIPTION = ("Puts weights back on a prompt that another node rewrote (LC Vision Smart Prompt Batch): prompt in, "
                    "weights in. With clip + model it applies them like LC Weighted Prompt, on every variant.")
 
-    def run(self, prompt, weights, clip=None, model=None, strength=1.0):
+    def run(self, prompt, weights, clip=None, model=None, strength=1.0, bypass_encoding=True):
         text, written = unwrite(str(prompt or ""))
         phrases = read_weights(weights)
         have = {p.lower() for p, _ in phrases}
@@ -94,8 +97,10 @@ class LCAddWeights:
             return (model, wtext, wtext)
         if not (_is_krea2(model) or _is_moss(model)):  # CLIP models: the weights travel in the text
             return (model, wtext, wtext)
+        if bypass_encoding and (strength <= 0 or wtext == text):
+            return (model, text, wtext)
         rows = json.dumps([{"text": t, "w": w} for t, w in phrases], ensure_ascii=False)
-        out = LCWeightedPrompt().encode(clip, text, strength, rows, model=model)
+        out = LCWeightedPrompt().encode(clip, text, strength, rows, model=model, bypass_encoding=False)
         return (out["result"][0], text, wtext)
 
 

@@ -35,9 +35,34 @@ import time
 import nodes
 import torch
 
+try:
+    from server import PromptServer
+except ImportError:  # Standalone execution without the ComfyUI server.
+    PromptServer = None
+
 NODE_NAME = "LCWeightedPrompt"
 EMPHASIS = 2.0  # attention logit bias per unit of log weight: (w = 2) -> +1.39 on every block
 BLOCK_MODES = ["on change", "always", "never"]
+
+
+def _uses_conditioning(graph_nodes, unique_id):
+    link = [unique_id, 1]
+    return any(isinstance(value, list) and value == link
+               for node in graph_nodes for value in node.get("inputs", {}).values())
+
+
+def _cache_conditioning_use(data):
+    # Comfy's cache key normally sees only upstream links. Reconnecting conditioning
+    # must invalidate a cached text-only result even when all inputs stayed the same.
+    graph = data.get("prompt") or {}
+    for uid, node in graph.items():
+        if node.get("class_type") == NODE_NAME and node["inputs"].get("bypass_encoding", True) is not False:
+            node["is_changed"] = [_uses_conditioning(graph.values(), uid)]
+    return data
+
+
+if getattr(PromptServer, "instance", None) is not None:
+    PromptServer.instance.add_on_prompt_handler(_cache_conditioning_use)
 
 
 def _phrases(weights: str) -> list:
@@ -321,7 +346,11 @@ class LCWeightedPrompt:
                                                      "here too. Weight the base prompt before LC Vision Smart Prompt Batch and "
                                                      "they land on every prompt it writes. This node's own weights win on the "
                                                      "same phrase."}),
+                "bypass_encoding": ("BOOLEAN", {"default": True,
+                                               "tooltip": "Skip unused text encoding. A connected conditioning output or "
+                                                          "active model weights still work. Turn off to always encode."}),
             },
+            "hidden": {"unique_id": "UNIQUE_ID", "dynprompt": "DYNPROMPT"},
         }
 
     RETURN_TYPES = ("MODEL", "CONDITIONING", "STRING", "STRING", "STRING")
@@ -337,8 +366,14 @@ class LCWeightedPrompt:
     DESCRIPTION = ("A text encoder with a weight per word: click a word, move its slider. Green = more, red = less, "
                    "below 0 = taken out. Works on Krea 2 and MOSS Image (inside the model) and on Anima and CLIP models (SDXL, Illustrious, Pony).")
 
+    @classmethod
+    def IS_CHANGED(cls, bypass_encoding=True, **kwargs):
+        # The prompt handler sets the key for submitted nodes. Runtime expansions
+        # have no graph at cache lookup, so don't reuse a possibly empty output.
+        return False if bypass_encoding is False else float("nan")
+
     def encode(self, clip, text, strength, weights, model=None, edit_conditioning=None, block="on change", last_in="",
-               prompt=None, extra="", weights_in=None):
+               prompt=None, extra="", weights_in=None, bypass_encoding=True, unique_id=None, dynprompt=None):
         box = text or ""
         hold = False
         written = []
@@ -385,6 +420,12 @@ class LCWeightedPrompt:
             ui["lc_hold"] = [time.time()]
             print("[LC Weighted Prompt] Block always: a new prompt came in, stopped here. Edit if you like, then Run.")
             return {"ui": ui, "result": (model, None, src, wtext, weights_out)}
+        # A prompt-only node still carries edits and weights to the final encoder.
+        if bypass_encoding and (model is None or strength <= 0 or wtext == src):
+            needs_cond = dynprompt is not None and _uses_conditioning(
+                (dynprompt.get_node(nid) for nid in dynprompt.all_node_ids()), unique_id)
+            if not needs_cond or (edit_conditioning is not None and _is_krea2(model)):
+                return {"ui": ui, "result": (model, edit_conditioning, src, wtext, weights_out)}
         if model is not None and _is_krea2(model):
             tok = clip.tokenize(src)
             cond = clip.encode_from_tokens_scheduled(tok)
