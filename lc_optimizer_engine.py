@@ -1257,6 +1257,11 @@ def load_clip(folder, name, clip_type, ckpt_name=None):
 def load_vae(folder, name, audio=False):
     if audio and folder == "checkpoints":
         return _call("LTXVAudioVAELoader", ckpt_name=name)[0]
+    from . import lc_mossfet
+
+    path = full_path(folder, name)
+    if path and lc_mossfet.is_mossfet(path):  # ComfyUI's own loader skips most of this decoder
+        return lc_mossfet.load_mossfet(path)
     return _call("VAELoader", vae_name=name)[0]
 
 
@@ -1366,6 +1371,13 @@ VEDA_SETTINGS = dict(predictor=VEDA_PREDICTOR, generated_sparsity="32", referenc
 VEDA_MAX_MP = SPECTRUM_MIN_MP
 VEDA_KEY = "veda_sparse_attention"  # Veda's own callback key
 
+# Spark: ComfyUI has it built in since 0.48 ("Model Sparse Attention", spark-attn), so nothing to install. That node starts
+# by percent of the run, not by step count: fidelity = 0.2, the first 2 of 8 steps on full attention.
+# On an older ComfyUI the separate pack below still works, if someone has it.
+SPARK_CORE = "BlockSparseAttention"
+SPARK_CORE_START = {"speed": 0.0, "fidelity": 0.2}
+SPARK_CORE_SETTINGS = dict(selection={"selection": "spark-attn", "keep_percent": 20.0}, end_percent=1.0, dense_blocks="",
+                           min_tokens=12288, extra_tokens=0, sink_conditioning="exact_kv_and_rows", verbose=False)
 # Spark-H3 (zechengtang/Spark-H3, Apache-2.0, installed separately): top-k sparse attention for MiniMax H3 on RTX 30 / 40 /
 # 50 cards (its installer exposes the one node built for the card: SM86, SM89 or SM120). 2026-12-06 bench, 736x928, 158 frames, 8-step turbo, 3 seeds, no Sage: 92 s -> 48 s (speed) / 59 s
 # (fidelity), face match equal or better, speech the same. Through the Optimizer with Sage: sampling 44 s -> 34 s. Speed = sparse from the first step, fidelity = the first 2 steps full
@@ -1373,7 +1385,7 @@ VEDA_KEY = "veda_sparse_attention"  # Veda's own callback key
 # The node's mode widget only fills the warmup widgets in the browser, so the warmup is set here directly.
 SPARK_PROFILES = {"minimax_h3", "minimax_h3_fl2va"}
 SPARK_NODES = {(12, 0): "MiniMaxH3SparkAttentionSM120", (8, 9): "MiniMaxH3SparkAttentionSM89", (8, 6): "MiniMaxH3SparkAttentionSM86"}
-SPARK_CHOICES = ["auto", "speed", "fidelity", "off"]
+SPARK_CHOICES = ["off", "speed", "fidelity"]  # no auto since 1.58.23: it only runs when picked. Any other saved value (auto) = off
 SPARK_WARMUP = {"speed": 0, "fidelity": 2}
 SPARK_SETTINGS = dict(mode="custom", steps=200, warmup_mode="warmup_steps", warmup_ratio=0.0, topk_mode="topk_ratio",
                       topk_ratio=0.2, topk_blocks=228, dense_layers=0, min_tokens=12288, strict=False)
@@ -1442,8 +1454,42 @@ def _veda_installed():
         return False
 
 
+def _spark_core():
+    """None when ComfyUI's own Spark can run here, else why not."""
+    try:
+        import inspect
+
+        import comfy_kitchen as ck
+        import nodes
+        import torch
+        from comfy_extras import nodes_sparse_attention as sa
+
+        if SPARK_CORE not in nodes.NODE_CLASS_MAPPINGS:
+            return "update ComfyUI to 0.48 or newer"
+        if "spark_attn" not in inspect.signature(sa.apply_block_sparse_attention).parameters:
+            return "update ComfyUI to 0.48 or newer"
+        if "key_order_from" not in inspect.signature(ck.sol_attn_chunked).parameters:
+            return "update comfy-kitchen (ComfyUI's requirements.txt)"
+        if not torch.cuda.is_available() or not ck.sol_attn_is_available(torch.device("cuda", torch.cuda.current_device())):
+            return "needs an RTX 30, 40 or 50 card"
+        return None
+    except (ImportError, AttributeError):  # ComfyUI or comfy-kitchen from before sparse attention
+        return "update ComfyUI to 0.48 or newer"
+    except Exception as e:
+        return f"could not check: {e}"
+
+
 def _spark_node():
-    """(node name, None) when Spark can run on this card, else (None, why not)."""
+    """(node name, None) when Spark can run on this card, else (None, why not). ComfyUI's own first, then the pack."""
+    why = _spark_core()
+    if why is None:
+        return SPARK_CORE, None
+    name, _ = _spark_pack()
+    return (name, None) if name else (None, why)
+
+
+def _spark_pack():
+    """The separate ComfyUI-Spark-H3 pack: (node name, None) or (None, why not)."""
     try:
         import nodes
         import torch
@@ -1507,7 +1553,7 @@ def plan_speedups(profile_id, goal, manual=None):
                      "why": "ComfyUI uses it by itself for those model files (not an attention setting)" if cuda
                      else "GPU backend not available: slower path"})
     elif sysp:
-        rows.append({"key": "kitchen", "label": "Comfy Kitchen", "state": "na", "value": None, "why": "not installed: see Recommended to install in the report"})
+        rows.append({"key": "kitchen", "label": "Comfy Kitchen", "state": "na", "wanted": False, "value": None, "why": "not installed: see Recommended to install in the report"})
 
     want = (manual.get("fp16_accumulation") or "auto")
     fp16_ok = (t.get("matmul_fp16") or {}).get("ok")
@@ -1524,7 +1570,7 @@ def plan_speedups(profile_id, goal, manual=None):
     if profile_id in VEDA_PROFILES:
         want = (manual.get("veda") or "auto")
         if not _veda_installed():
-            rows.append({"key": "veda", "label": "Veda (sparse attention, low res)", "state": "na", "value": None,
+            rows.append({"key": "veda", "label": "Veda (sparse attention, low res)", "state": "na", "wanted": want == "on", "value": None,
                          "why": f"not installed: Veda-on-ComfyUI + {VEDA_PREDICTOR} in models/veda"})
         else:
             # Auto keeps Sage: on the 2026-10-22 bank Veda was 8% slower than Sage at 960x544 and drifted the framing
@@ -1535,27 +1581,29 @@ def plan_speedups(profile_id, goal, manual=None):
                          "value": want == "on", "why": why})
 
     if profile_id in SPARK_PROFILES:
-        want = (manual.get("spark") or "auto")
-        how = "speed" if want == "auto" else want
+        how = manual.get("spark")
+        if how not in SPARK_WARMUP:  # a workflow saved before 1.58.23 says auto: off
+            how = "off"
         _, missing = _spark_node()
         veda_on = any(r["key"] == "veda" and r["state"] == "on" for r in rows)
         if how == "off":
-            rows.append({"key": "spark", "label": "Spark (sparse attention)", "state": "off", "value": None, "why": "set by hand"})
+            rows.append({"key": "spark", "label": "Spark (sparse attention)", "state": "off", "value": None, "why": "off until you pick speed or fidelity"})
         elif missing:
             rows.append({"key": "spark", "label": "Spark (sparse attention)", "state": "na", "value": None, "why": missing})
         elif veda_on:
             rows.append({"key": "spark", "label": "Spark (sparse attention)", "state": "off", "value": None,
                          "why": "Veda is on (one sparse attention at a time)"})
         else:
-            why = ("about 1.3x faster sampling on top of Sage, same face and speech" if how == "speed"
-                   else "the first 2 steps full attention, a little slower than speed")
+            why = ("about 1.3x faster sampling on top of Sage, no full attention steps" if how == "speed"
+                   else "the first steps (2 of 8) full attention, a little slower than speed")
             rows.append({"key": "spark", "label": f"Spark (sparse attention, {how})", "state": "on", "value": how,
-                         "why": why if want == "auto" else f"set by hand: {why}"})
+                         "why": f"set by hand: {why}"})
 
     if profile_id in SPECTRUM_PROFILES:
         want = (manual.get("spectrum") or "auto")
         if not _spectrum_installed():
             rows.append({"key": "spectrum", "label": "Spectrum (step forecast)", "state": "na", "value": None,
+                         "wanted": want == "on" or (want == "auto" and goal != "Quality" and profile_id in SPECTRUM_AUTO),
                          "why": "not installed: ComfyUI-Spectrum-MiniMax-H3 by xmarre (Manager or GitHub)"})
         else:
             auto_ok = profile_id in SPECTRUM_AUTO
@@ -1651,12 +1699,17 @@ def apply_speedups(model, rows):
             state["veda"], state["veda_force"] = _veda_patch(m), bool(r["value"])
             applied.append(r["label"])
         elif r["key"] == "spark":
-            try:  # an old Spark-H3 on a newer ComfyUI throws here (12-12: SparseAttnPatch gained spark_attn); run without it
-                m = _call(_spark_node()[0], model=m, warmup_steps=SPARK_WARMUP[r["value"]], **SPARK_SETTINGS)[0]
+            name, fix = _spark_node()[0], "ComfyUI"
+            try:
+                if name == SPARK_CORE:
+                    m = _call(name, model=m, start_percent=SPARK_CORE_START[r["value"]], **SPARK_CORE_SETTINGS)[0]
+                else:  # an old Spark-H3 on a newer ComfyUI throws here (12-12: SparseAttnPatch gained spark_attn)
+                    fix = "ComfyUI-Spark-H3"
+                    m = _call(name, model=m, warmup_steps=SPARK_WARMUP[r["value"]], **SPARK_SETTINGS)[0]
                 applied.append(r["label"])
             except Exception as e:
-                r["state"], r["why"] = "na", "failed, running without it: update ComfyUI-Spark-H3"
-                print(f"[LC Model Optimizer] Spark skipped ({type(e).__name__}: {e}). Update ComfyUI-Spark-H3; this run uses full attention.")
+                r["state"], r["why"] = "na", f"failed, running without it: update {fix}"
+                print(f"[LC Model Optimizer] Spark skipped ({type(e).__name__}: {e}). Update {fix}; this run uses full attention.")
         elif r["key"] == "spectrum" and isinstance(r["value"], tuple):  # image models: our own
             from . import lc_spectrum
 
@@ -1814,11 +1867,36 @@ def plan(profile_id, goal, picks, manual=None):
     return out
 
 
+def skipped(rows):
+    """Speed-ups this run should have had and doesn't: ["Spark (sparse attention): why"]. One that is off by choice, or
+    that Auto leaves off, is not listed."""
+    return [f"{r['label']}: {r['why']}" for r in rows or [] if r["state"] == "na" and r.get("wanted", True)]
+
+
+_told = set()
+
+
+def tell_skipped(rows, who="LC Model Optimizer"):
+    """Console line every run, browser toast once per reason and session. Never stops the run."""
+    for line in skipped(rows):
+        print(f"[{who}] Running without {line}")
+        if line in _told:
+            continue
+        _told.add(line)
+        try:
+            from server import PromptServer
+
+            PromptServer.instance.send_sync("lc.notice", {"detail": f"{who}: running without {line}"})
+        except Exception:
+            pass  # no browser connected: the console line and the node's text still say it
+
+
 def summary_text(pl, applied, loaded):
     lines = [f"LC Optimizer: {pl['base']}"]
     for role, name in loaded:
         lines.append(f"{role}: {name}")
     lines.append("speed-ups: " + (", ".join(applied) if applied else "none"))
+    lines += [f"⚠️ running without {s}" for s in skipped(pl.get("speedups"))]
     if pl.get("estimate") == UNSUPPORTED:
         lines.append(f"estimate: {UNSUPPORTED}")
     elif pl.get("estimate"):
