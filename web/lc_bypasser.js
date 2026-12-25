@@ -8,6 +8,7 @@
 
 import { app } from "../../scripts/app.js";
 import { lcHasSavedColor } from "./lc_color.js";
+import { holderSets } from "./lc_groups_bypasser.js";
 
 function lcApplyLaunchColor(node, color, bgcolor) {
   if (!node) return;
@@ -144,6 +145,9 @@ function dropLastWidget(node) {
   node.widgets.pop();
 }
 
+/** Bypassed or muted itself, e.g. its section is off: it keeps its switches and leaves the nodes alone */
+const isOff = (n) => n?.mode === 2 || n?.mode === 4;
+
 // live hubs and panels, so the 1 s tick costs nothing in a workflow without one
 const live = new Set();
 
@@ -247,8 +251,10 @@ app.registerExtension({
         }
         this.scheduleStabilize(30);
       }
-      onConfigure() {
+      onConfigure(info) {
         live.add(this);
+        // the rows are built later: until then the saved switches wait here (read only while the hub itself is off)
+        this._lcSaved = Array.isArray(info?.widgets_values) ? info.widgets_values : null;
         if (!this.title || /^unnamed$/i.test(String(this.title))) {
           this.title = this.constructor.title || HUB_TYPE;
         }
@@ -281,7 +287,7 @@ app.registerExtension({
           try {
             this.stabilize();
             this._lcStabilizing = false;
-            this.applyModes();
+            if (!isOff(this)) this.applyModes();
           } catch (e) {
             console.warn("[LC Bypasser] stabilize", e);
           }
@@ -360,6 +366,8 @@ app.registerExtension({
         for (let p = 0; p < pairCount; p++) {
           if (this.inputs[p * 2]?.link != null) filled++;
         }
+        const off = isOff(this);
+        const saved = off ? this._lcSaved : null;
         while (this.widgets.length < filled) {
           const pair = this.widgets.length;
           this.addWidget(
@@ -369,7 +377,9 @@ app.registerExtension({
             (val) => this.onToggleWidget(pair, val),
             { on: "yes", off: "no" }
           );
+          if (typeof saved?.[pair] === "boolean") this.widgets[pair].value = saved[pair];
         }
+        if (filled) this._lcSaved = null;
         while (this.widgets.length > filled) dropLastWidget(this);
 
         for (let p = 0; p < filled; p++) {
@@ -384,8 +394,9 @@ app.registerExtension({
           if (driven) {
             const bv = resolveBoolean(graph, e);
             if (bv !== null) enabled = bv;
-            else if (origin) enabled = origin.mode === MODE_ALWAYS;
-          } else if (origin) {
+            else if (origin && !off) enabled = origin.mode === MODE_ALWAYS;
+          } else if (origin && !off) {
+            // while its section is off every node is off: that says nothing about the switches, they keep their own
             enabled = origin.mode === MODE_ALWAYS;
           }
           w.value = enabled;
@@ -423,7 +434,7 @@ app.registerExtension({
             if (this.widgets[p]?.value && !this.widgets[p]._lcLocked) {
               this.widgets[p].value = false;
               const o = getLinkedOrigin(graph, this.inputs[p * 2]);
-              if (o) changeMode(o, this._lcOffMode ?? MODE_BYPASS);
+              if (o && !isOff(this)) changeMode(o, this._lcOffMode ?? MODE_BYPASS);
             }
           }
         }
@@ -433,11 +444,12 @@ app.registerExtension({
           );
           if (!anyOn) {
             if (this.widgets[pair]) this.widgets[pair].value = true;
-            changeMode(origin, MODE_ALWAYS);
+            if (!isOff(this)) changeMode(origin, MODE_ALWAYS);
             return;
           }
         }
-        changeMode(origin, value ? MODE_ALWAYS : this._lcOffMode ?? MODE_BYPASS);
+        // its section is off: remember the choice, the node wakes with the section
+        if (!isOff(this)) changeMode(origin, value ? MODE_ALWAYS : this._lcOffMode ?? MODE_BYPASS);
         this.setDirtyCanvas?.(true, true);
       }
 
@@ -463,6 +475,17 @@ app.registerExtension({
           if (w && setToggleTitle(w, `Enable ${title || `Slot ${p + 1}`}`)) changed = true;
         }
         if (changed) this.setDirtyCanvas?.(true, true);
+      }
+
+      /** The nodes this hub keeps off: a section switched on leaves them off */
+      holds() {
+        const out = [];
+        for (let p = 0; p < (this.widgets || []).length; p++) {
+          if (this.widgets[p].value) continue;
+          const origin = getLinkedOrigin(this.graph ?? app.graph, this.inputs?.[p * 2]);
+          if (origin) out.push([origin, this._lcOffMode ?? MODE_BYPASS]);
+        }
+        return out;
       }
 
       applyModes() {
@@ -764,10 +787,16 @@ app.registerExtension({
         }
         // Titles only — no setSize, no applyModes, minimal dirty
         let dirty = false;
+        const hub = this.getHub();
         for (let p = 0; p < targets.length; p++) {
           const item = targets[p];
           const w = this.widgets[p];
           if (!w) continue;
+          const hw = item.kind === "node" ? hub?.widgets?.[item.index] : null;
+          if (hw && w.value !== !!hw.value) {
+            w.value = !!hw.value; // the panel can load before its hub has rows
+            dirty = true;
+          }
           const driven = item.enableInput?.link != null;
           const shouldLock = driven;
           if (!!w._lcLocked !== shouldLock || !!w.disabled !== shouldLock) {
@@ -815,7 +844,7 @@ app.registerExtension({
       }
 
       _applyOne(item, enabled) {
-        if (!item) return;
+        if (!item || (item.kind === "node" && isOff(this.getHub()))) return;
         if (item.kind === "node" && item.origin) {
           const off = this.getHub()?._lcOffMode ?? MODE_BYPASS;
           changeMode(item.origin, enabled ? MODE_ALWAYS : off);
@@ -916,6 +945,7 @@ app.registerExtension({
   },
 
   async setup() {
+    holderSets.push(live);
     // walks the root and, when a subgraph is open, the one on screen (graph order kept: with two hubs on one node the
     // last one still wins); returns at once when there is no hub or panel
     setInterval(() => {

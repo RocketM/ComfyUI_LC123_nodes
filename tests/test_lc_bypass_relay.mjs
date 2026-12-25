@@ -38,13 +38,17 @@ async function harness(workflow) {
   });
   const bridge = fs.readFileSync(new URL("lc_graph_events.js", sourceRoot), "utf8").replace(/^export /gm, "");
   vm.runInContext(bridge, context, { filename: "lc_graph_events.js" });
+  const groups = fs.readFileSync(new URL("lc_groups_bypasser.js", sourceRoot), "utf8")
+    .replace(/^import .*;\r?\n/gm, "")
+    .replace(/^export \{ (.*) \};$/m, "Object.assign(globalThis, { $1 });");
+  vm.runInContext(`(() => {${groups}\n})()`, context, { filename: "lc_groups_bypasser.js" });
   for (const file of ["lc_bypasser.js", "lc_mode_relay.js"]) {
     const source = fs.readFileSync(new URL(file, sourceRoot), "utf8").replace(/^import .*;\r?\n/gm, "");
     vm.runInContext(`(() => {${source}\n})()`, context, { filename: file });
   }
-  extensions[0].registerCustomNodes();
+  for (const ext of extensions) ext.registerCustomNodes?.();
   class Relay extends Node {}
-  await extensions[1].beforeRegisterNodeDef(Relay, { name: "LCBypassRelay" });
+  await extensions.find(ext => ext.beforeRegisterNodeDef).beforeRegisterNodeDef(Relay, { name: "LCBypassRelay" });
   for (const ext of extensions) await ext.setup();
   const create = (type, id, mode = 4) => {
     const Cls = type === "LCBypassRelay" ? Relay : LiteGraph.registered_node_types[type] || Node;
@@ -127,6 +131,32 @@ for (const [type, off] of [["LC Bypasser", 4], ["LC Mute", 2]]) {
     h.hub.onToggleWidget(0, false);
     h.tick();
     assert.equal(h.child.mode, off);
+  });
+}
+
+for (const [type, off] of [["LC Bypasser", 4], ["LC Mute", 2]]) {
+  test(`${type}: reactivating a group respects saved switches after a disabled hub rebuild`, async () => {
+    const h = await harness();
+    const hub = h.create(type, 1, 4);
+    const disabled = h.create("Disabled", 2, 4);
+    const enabled = h.create("Enabled", 3, 4);
+    const groups = h.create("LC Groups Bypasser", 4, 0);
+    const section = { title: "Section", graph: h.graph, _nodes: [hub, disabled, enabled] };
+    h.graph._groups = [section];
+    h.connect(disabled, hub, 0);
+    hub.stabilize();
+    h.connect(enabled, hub, 2);
+    hub.widgets = [];
+    hub.onConfigure({ widgets_values: [false, true] });
+    h.settle();
+    assert.equal(hub._lcStabilizing, false);
+    assert.deepEqual(hub.widgets.map(w => w.value), [false, true]);
+    assert.deepEqual([disabled.mode, enabled.mode], [4, 4]);
+    groups._lcGroups = [section];
+    groups.setGroupEnabled(0, true);
+    assert.deepEqual([hub.mode, disabled.mode, enabled.mode], [0, off, 0]);
+    h.tick();
+    assert.deepEqual([hub.mode, disabled.mode, enabled.mode], [0, off, 0]);
   });
 }
 
