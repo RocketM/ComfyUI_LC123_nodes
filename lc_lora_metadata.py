@@ -150,7 +150,8 @@ def collect_lora_metadata(prompt, save_node_id=None, execution_list=None):
         inputs = node.get('inputs', {})
         slots = []
         if kind in ('LCLoraLoader', 'LCGroupLoraLoader', 'LCLoraLoaderStack', 'LCGroupLoraLoaderStack',
-                    'LCLoraLoaderSingle', 'RainSoundsGroupLoraLoader', 'RainSoundsGroupLoraLoaderStack'):
+                    'LCLoraLoaderSingle', 'RainSoundsGroupLoraLoader', 'RainSoundsGroupLoraLoaderStack',
+                    'LCKrea2BoxPrompt'):
             stack = kind in ('LCLoraLoaderStack', 'LCGroupLoraLoaderStack', 'RainSoundsGroupLoraLoaderStack')
             grouped = kind in ('LCGroupLoraLoader', 'LCGroupLoraLoaderStack',
                                'RainSoundsGroupLoraLoader', 'RainSoundsGroupLoraLoaderStack')
@@ -161,7 +162,11 @@ def collect_lora_metadata(prompt, save_node_id=None, execution_list=None):
                 model, clip = row_strengths(row) if grouped else (row['strength'], row['strength'])
                 model = model if stack or inputs.get('model') is not None else 0.0
                 clip = clip if stack or inputs.get('clip') is not None else 0.0
-                slots.append((f'lora_rows[{index}]', row.get('lora'), bool(row.get('on')), model, clip))
+                enabled = bool(row.get('on'))
+                if kind == 'LCKrea2BoxPrompt':
+                    clip = 0.0  # CLIP encodes the prompt only.
+                    enabled = bool(row.get('on', True)) and bool(resolve(inputs.get('lora_per_box', False), nid))
+                slots.append((f'lora_rows[{index}]', row.get('lora'), enabled, model, clip))
         elif kind in ('LCOptimizer', 'LCOptimizerPipe', 'LCOptimizerVideo', 'LCOptimizerVideoPipe'):
             pick = resolve(inputs.get('lora'), nid)
             if isinstance(pick, str) and re.search(r'\.(safetensors|sft|gguf|ckpt|pt|bin|pth)$', pick, re.I):

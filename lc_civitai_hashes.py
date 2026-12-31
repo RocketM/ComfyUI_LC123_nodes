@@ -115,10 +115,14 @@ def autov2(path: str) -> str | None:
         except OSError:
             pass
     result = digest[:10].upper()
+    _cache_autov2(key, result)
+    return result
+
+
+def _cache_autov2(key, result):
     if len(_AUTOV2_CACHE) >= _AUTOV2_CACHE_MAX:
         _AUTOV2_CACHE.clear()
     _AUTOV2_CACHE[key] = result
-    return result
 
 
 def _resolve(name: str, prefer: str | None = None) -> tuple[str | None, str | None]:
@@ -587,6 +591,9 @@ def _lora_version(path):
                        for f in info.get('files', [])):
                 continue
             result = {'type': 'lora', 'modelId': model_id, 'modelVersionId': version_id}
+            # Reuse the verified digest for metadata_info without reading the model again.
+            key = (os.path.normcase(os.path.abspath(path)), model_stat.st_size, model_stat.st_mtime_ns)
+            _cache_autov2(key, sha[:10].upper())
             _LORA_RESOURCE_CACHE[(path, sidecar)] = (signature, result)
             return result
         except (OSError, ValueError, TypeError, AttributeError):

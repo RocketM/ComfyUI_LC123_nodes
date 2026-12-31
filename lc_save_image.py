@@ -22,7 +22,7 @@ from PIL.PngImagePlugin import PngInfo, putchunk
 import folder_paths
 
 from .lc_pipe_io import PIPE_TYPE
-from .lc_civitai_hashes import collect_hashes, format_hash_fields, civitai_resources_payload, lora_resources_payload
+from .lc_civitai_hashes import autov2, collect_hashes, format_hash_fields, civitai_resources_payload, lora_resources_payload
 from .lc_lora_metadata import collect_lora_metadata, _image_ancestors, _cached_values
 from . import lc_civitai_lookup  # noqa: F401  (loaded here so LC Save Video can find it)
 
@@ -241,12 +241,35 @@ def _quote_parameter(value: str) -> str:
     return json.dumps(value, ensure_ascii=False) if re.search(r'[,\n:\"]', value) else value
 
 
+def _lora_weights(loras) -> list:
+    """The LoRAs the image used, written the way Lora hashes is, so anything that reads one reads the other:
+    Lora weights: "name: 0.8, other: 0.6". CLIP weights get their own field, only when one differs from the model
+    weight. The same LoRA loaded twice adds up. A weight that could not be read is left out, never guessed."""
+    model, clip = {}, {}
+    for r in loras or ():
+        m, c = r["strength_model"], r["strength_clip"]
+        if m is None:
+            continue
+        model[r["name"]] = model.get(r["name"], 0.0) + m
+        if c is not None:
+            clip[r["name"]] = clip.get(r["name"], 0.0) + c
+    # clip 0 = a model-only LoRA
+    clip = {k: v for k, v in clip.items() if v != 0.0 and v != model[k]}
+    out = []
+    for field, rows in (("Lora weights", model), ("Lora clip weights", clip)):
+        if rows:
+            inner = ", ".join(f"{name}: {round(value, 4):g}" for name, value in rows.items())
+            out.append(f"{field}: {_quote_parameter(inner)}")
+    return out
+
+
 def _build_parameters(
     meta: dict,
     width: int,
     height: int,
     hash_bits=None,
     resources=None,
+    loras=None,
 ) -> str:
     positive = _txt(meta.get("positive"))
     negative = _txt(meta.get("negative"))
@@ -299,6 +322,7 @@ def _build_parameters(
         bits.append("Civitai resources: " + json.dumps(resources, separators=(",", ":")))
     if extra:
         bits.append(extra.lstrip(", "))
+    bits.extend(_lora_weights(loras))
     if hash_bits:
         for piece in hash_bits:
             if piece:
@@ -663,8 +687,11 @@ class LCSaveImage:
             },
         }
 
-    RETURN_TYPES = ("IMAGE", "STRING")
-    RETURN_NAMES = ("images", "saved_as")
+    RETURN_TYPES = ("IMAGE", "STRING", "STRING")
+    RETURN_NAMES = ("images", "saved_as", "metadata_info")
+    OUTPUT_TOOLTIPS = ("The images, unchanged.", "The saved file, from the output folder.",
+                       "The parameters text for this image (A1111 format): prompts, settings, and each LoRA's name, "
+                       "weight and hash. Hashes need hash_resources on.")
     FUNCTION = "save"
     CATEGORY = "LC123/io"
     OUTPUT_NODE = True
@@ -706,8 +733,8 @@ class LCSaveImage:
         if hasattr(batch, "cpu"):
             batch = batch.detach().cpu()
         n = int(batch.shape[0]) if hasattr(batch, "shape") else len(batch)
-        if n == 0:
-            return {"ui": {"images": []}, "result": (images, "")}
+        if n == 0:  # an empty batch (everything filtered upstream): nothing to save
+            return {"ui": {"images": []}, "result": (images, "", "")}
         first = _tensor_to_pil(batch[0])
 
         unresolved = []
@@ -771,20 +798,22 @@ class LCSaveImage:
             saved_prompt, saved_pnginfo = _cached_seed_metadata(prompt, extra_pnginfo, unique_id, execution_list)
             workflow_info, trailing_chunks = _workflow_pnginfo(saved_prompt, saved_pnginfo, embed_civitai)
 
+        # The socket includes readable weights, while PNG keeps the fork's structured resource records.
+        size = (token_meta["width"], token_meta["height"])
+        params = _build_parameters(meta, *size, hash_bits, resources=resources) if embed_civitai else ""
+        info_hashes = hash_bits
+        if buckets and resolved_loras:
+            # Resolved LoRAs use version IDs in PNG. Show their hashes only on the text socket.
+            display_loras = list(buckets.get("lora", ()))
+            for model_path in sorted(resolved_loras):
+                digest = autov2(model_path)
+                if digest:
+                    display_loras.append((os.path.splitext(os.path.basename(model_path))[0], digest))
+            info_hashes = format_hash_fields({**buckets, "lora": display_loras})
+        metadata_info = _build_parameters(meta, *size, info_hashes, resources=resources, loras=lora_metadata["loras"])
+
         for i in range(n):
             pil = _tensor_to_pil(batch[i])
-            width, height = pil.size
-            params = ""
-            if embed_civitai:
-                meta_width = int(meta.get("width") or 0)
-                meta_height = int(meta.get("height") or 0)
-                params = _build_parameters(
-                    meta,
-                    meta_width if meta_width > 0 and meta_height > 0 else width,
-                    meta_height if meta_width > 0 and meta_height > 0 else height,
-                    hash_bits,
-                    resources=resources,
-                )
 
             fname = f"{file_stem}_{counter:05d}.{ext}"
             dest = os.path.join(full_dir, fname)
@@ -848,7 +877,7 @@ class LCSaveImage:
 
         return {
             "ui": {"images": results},
-            "result": (images, rel.replace("\\", "/")),
+            "result": (images, rel.replace("\\", "/"), metadata_info),
         }
 
 

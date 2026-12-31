@@ -222,6 +222,30 @@ class MetadataContractTests(unittest.TestCase):
                 self.assertNotIn('AddNet', image.info['parameters'])
                 self.assertEqual(json.loads(image.info['lora_metadata'])['loras'][0]['strength_model'], -.4)
 
+    def test_krea2_box_loras_only_when_enabled(self):
+        prompt = graph([{'on': True, 'lora': 'box.safetensors', 'strength': .7},
+                        {'on': False, 'lora': 'off.safetensors', 'strength': .5}])
+        prompt['1']['class_type'] = 'LCKrea2BoxPrompt'
+        for enabled in (False, True):
+            prompt['1']['inputs']['lora_per_box'] = enabled
+            rows = metadata.collect_lora_metadata(prompt, '3')['loras']
+            self.assertEqual([r['nonzero_or_unresolved'] for r in rows], [enabled, False])
+            self.assertEqual((rows[0]['strength_model'], rows[0]['strength_clip']), (.7, 0.0))
+
+    def test_metadata_info_is_available_without_embedding(self):
+        images = np.zeros((1, 16, 24, 3))
+        prompt = graph([{'on': True, 'lora': 'box.safetensors', 'strength': .7}])
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(folders, 'get_output_directory', return_value=tmp, create=True), \
+                    patch.object(folders, 'get_save_image_path', return_value=(tmp, 'test', 1, '', ''), create=True):
+                result = save.LCSaveImage().save(images, prompt=prompt, unique_id='3',
+                                                 embed_civitai=False, hash_resources=False)['result']
+            self.assertIn('Lora weights: "box: 0.7"', result[2])
+            self.assertNotIn('Lora hashes:', result[2])
+            with Image.open(Path(tmp, result[1])) as image:
+                self.assertNotIn('parameters', image.info)
+        self.assertEqual(save.LCSaveImage().save(images[:0])['result'][1:], ('', ''))
+
     def test_png_contract_preserves_workflow_prompts_resources_scheduler(self):
         prompt = graph([{'on': True, 'lora': 'character.safetensors', 'strength': .8},
                         {'on': False, 'lora': 'disabled.safetensors', 'strength': 1}])
@@ -235,9 +259,11 @@ class MetadataContractTests(unittest.TestCase):
         identity = {'type': 'lora', 'modelId': 2797846, 'modelVersionId': 3153756}
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(folders, 'get_output_directory', return_value=tmp, create=True), patch.object(folders, 'get_save_image_path', return_value=(tmp, 'test', 1, '', ''), create=True), patch.object(save, 'collect_hashes', return_value=buckets), patch.object(hashes, '_resolve', return_value=('file', 'lora')), patch.object(hashes, '_lora_version', return_value=identity):
-                save.LCSaveImage().save(np.zeros((1, 32, 48, 3)), metadata=meta, prompt=prompt, extra_pnginfo={'workflow': workflow, 'parameters': 'AddNet Enabled: True', 'hashes': {'lora:stale': 'BAD'}}, unique_id='3')
+                result = save.LCSaveImage().save(np.zeros((1, 32, 48, 3)), metadata=meta, prompt=prompt, extra_pnginfo={'workflow': workflow, 'parameters': 'AddNet Enabled: True', 'hashes': {'lora:stale': 'BAD'}}, unique_id='3')
             with Image.open(next(Path(tmp).glob('*.png'))) as image:
                 params = image.info['parameters']
+                self.assertIn('Lora weights: "character: 0.8"', result['result'][2])
+                self.assertNotIn('Lora weights:', params)
                 self.assertTrue(params.startswith('clean positive\nNegative prompt: clean negative\nSteps: 20'))
                 for expected in ['Sampler: er_sde, Schedule type: beta', 'Size: 1024x1536', 'Model: JANIMA', 'Model hash: ABC', 'Version: ComfyUI']:
                     self.assertIn(expected, params)
